@@ -85,6 +85,14 @@
       </div>
       <p class="hint" id="amountHint"></p>
       <p class="error" id="amountError" hidden></p>
+      <div id="qtyWrap" hidden>
+        <label class="field-label" for="itemQty">Cantidad que compraste</label>
+        <div class="qty-row">
+          <input class="input" id="itemQty" inputmode="decimal" autocomplete="off" aria-describedby="qtyError">
+          <span class="qty-unit" id="qtyUnit"></span>
+        </div>
+        <p class="error" id="qtyError" hidden></p>
+      </div>
       <fieldset class="cats">
         <legend class="field-label">Categoría</legend>
         <div class="chips" id="catChips"></div>

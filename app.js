@@ -63,6 +63,7 @@
   const fmtBs = (n) => numFmt.format(n) + ' Bs';
   const fmtAmount = (amount, currency) => (currency === 'USD' ? fmtUSD(amount) : fmtBs(amount));
   const round2 = (n) => Math.round(n * 100) / 100;
+  const round3 = (n) => Math.round(n * 1000) / 1000;
   const pad = (n) => String(n).padStart(2, '0');
 
   function isoFromDate(d) {
@@ -210,7 +211,9 @@
         continue;
       }
       itemIds.add(i.id);
-      out.items.push({ id: i.id, categoryId: i.categoryId, name, qty: cleanText(i.qty, 30), budget: round2(i.budget) });
+      const item = { id: i.id, categoryId: i.categoryId, name, qty: cleanText(i.qty, 30), budget: round2(i.budget) };
+      if (i.done === true) item.done = true; // closed by hand with less than planned
+      out.items.push(item);
     }
     const expIds = new Set();
     for (const e of Array.isArray(raw.expenses) ? raw.expenses.slice(0, 100000) : []) {
@@ -227,7 +230,10 @@
         rate, date: e.date, note: cleanText(e.note, 120), provider: cleanText(e.provider, 60),
       };
       // A payment for a list product keeps its link only while the product exists.
-      if (itemIds.has(e.itemId)) record.itemId = e.itemId;
+      if (itemIds.has(e.itemId)) {
+        record.itemId = e.itemId;
+        if (isNum(e.qty, 0.001, 1e9)) record.qty = round3(e.qty); // how much of the product this payment bought
+      }
       out.expenses.push(record);
     }
     // Funds are optional: backups made before balances existed have none.
@@ -295,17 +301,60 @@
   const itemById = (id) => state.items.find((i) => i.id === id);
   const paymentsOf = (itemId) => state.expenses.filter((e) => e.itemId === itemId);
 
+  const qtyFmt = new Intl.NumberFormat('es-VE', { maximumFractionDigits: 3 });
+  /** Quantities in the list use a decimal comma ("1,429 kg" is not a thousand). */
+  const parseQty = (raw) => parseNumber(raw, { maxDecimals: 3, threeDigitIsThousands: false });
+  /** "13,4 kg" -> { n: 13.4, unit: 'kg' }, or null when the plan has no number. */
+  function plannedQty(item) {
+    const m = /^([\d.,]+)\s*(.*)$/.exec(item.qty || '');
+    const n = m ? parseQty(m[1]) : NaN;
+    return n > 0 ? { n, unit: m[2] || '' } : null;
+  }
+
+  /**
+   * One product against its plan. A purchase of part of the quantity is compared with that part of the
+   * budget. A payment without a quantity (saved before quantities existed) counts as the whole product.
+   */
+  function itemProgress(i, payments) {
+    const plan = plannedQty(i);
+    const paid = payments.reduce((t, e) => t + usdOf(e), 0);
+    const started = payments.length > 0;
+    let qty = 0;
+    let fraction = 0;
+    if (started && (!plan || payments.some((e) => !(e.qty > 0)))) {
+      qty = plan ? plan.n : 0;
+      fraction = 1;
+    } else if (started) {
+      qty = round3(payments.reduce((t, e) => t + e.qty, 0));
+      fraction = qty / plan.n;
+    }
+    const complete = started && (i.done === true || fraction >= 0.9995);
+    return {
+      i, plan, payments, paid, started, qty, complete, partial: started && !complete,
+      bought: complete, // kept for the totals below
+      compare: i.budget * fraction, // what the plan says the bought quantity costs
+      remaining: complete ? 0 : i.budget * Math.max(0, 1 - fraction),
+    };
+  }
+
   function listStats() {
-    const paid = new Map();
-    for (const e of state.expenses) if (e.itemId) paid.set(e.itemId, (paid.get(e.itemId) || 0) + usdOf(e));
-    const rows = state.items.map((i) => ({ i, bought: paid.has(i.id), paid: paid.get(i.id) || 0 }));
-    const bought = rows.filter((r) => r.bought);
+    const byItem = new Map();
+    for (const e of state.expenses) {
+      if (!e.itemId) continue;
+      if (!byItem.has(e.itemId)) byItem.set(e.itemId, []);
+      byItem.get(e.itemId).push(e);
+    }
+    const rows = state.items.map((i) => itemProgress(i, byItem.get(i.id) || []));
+    const started = rows.filter((r) => r.started);
     return {
       rows,
       budget: rows.reduce((t, r) => t + r.i.budget, 0),
-      boughtCount: bought.length,
-      boughtBudget: bought.reduce((t, r) => t + r.i.budget, 0),
-      paid: bought.reduce((t, r) => t + r.paid, 0),
+      startedCount: started.length,
+      completeCount: rows.filter((r) => r.complete).length,
+      partialCount: rows.filter((r) => r.partial).length,
+      compare: started.reduce((t, r) => t + r.compare, 0),
+      paid: started.reduce((t, r) => t + r.paid, 0),
+      remaining: rows.reduce((t, r) => t + r.remaining, 0),
     };
   }
   const pctFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -316,17 +365,17 @@
 
   /** Where the market is heading: the variance so far applied to what is still to buy. */
   function projectionText(st) {
-    if (!st.boughtCount) return 'Todavía no compraste nada de la lista. Cuando registres lo que pagas, aquí verás si vas arriba o abajo del presupuesto.';
-    if (!(st.boughtBudget > 0)) return `Llevas ${fmtUSD(st.paid)} pagados en productos sin presupuesto.`;
-    const ratio = st.paid / st.boughtBudget;
-    const projected = st.paid + (st.budget - st.boughtBudget) * ratio;
+    if (!st.startedCount) return 'Todavía no compraste nada de la lista. Cuando registres lo que pagas, aquí verás si vas arriba o abajo del presupuesto.';
+    if (!(st.compare > 0)) return `Llevas ${fmtUSD(st.paid)} pagados en productos sin presupuesto.`;
+    const ratio = st.paid / st.compare;
+    const projected = st.paid + st.remaining * ratio;
     const pct = pctFmt.format(Math.abs(ratio - 1) * 100);
     const where = Math.abs(ratio - 1) < 0.0005 ? 'Vas justo en el presupuesto'
       : `Vas ${pct}% ${ratio > 1 ? 'arriba' : 'abajo'} del presupuesto`;
-    const rest = st.boughtCount === st.rows.length
+    const rest = st.completeCount === st.rows.length
       ? `Compraste todo: el mercado costó ${fmtUSD(st.paid)}, frente a ${fmtUSD(st.budget)} presupuestados.`
       : `Si sigue así, el mercado terminaría en ${fmtUSD(projected)}, frente a ${fmtUSD(st.budget)} presupuestados.`;
-    return `${where} en lo que compraste (${st.boughtCount} de ${st.rows.length} productos). ${rest}`;
+    return `${where} en lo que compraste (${st.startedCount} de ${st.rows.length} productos). ${rest}`;
   }
 
   /* ---------- Sync with the owner's server (optional) ---------- */
@@ -697,19 +746,22 @@
         el('button', { type: 'button', class: 'btn btn-secondary', text: 'Cargar la lista', onclick: () => openSettings('setList') }));
     }
     const st = listStats();
-    const diff = st.paid - st.boughtBudget;
+    const diff = st.paid - st.compare;
     const figure = (label, value, cls) => el('div', { class: 'lc-fig' }, el('span', { class: 'lc-label', text: label }), el('span', { class: `lc-value ${cls || ''}`, text: value }));
     return el('section', { class: 'list-card', 'aria-labelledby': 'listCardTitle' },
       el('div', { class: 'lc-head' },
         el('h2', { id: 'listCardTitle', text: 'Lista de compras' }),
-        el('span', { class: 'lc-count', text: `${st.boughtCount} de ${st.rows.length} comprados` })),
+        el('span', { class: 'lc-count', text: `${st.completeCount} de ${st.rows.length} comprados${st.partialCount ? ` · ${st.partialCount} en partes` : ''}` })),
       el('div', { class: 'lc-figs' },
         figure('Presupuesto', fmtUSD(st.budget)),
         figure('Pagado', fmtUSD(st.paid)),
-        figure('Diferencia', st.boughtCount ? fmtDiff(diff) : '—', st.boughtCount ? diffClass(diff) : '')),
+        figure('Diferencia', st.startedCount ? fmtDiff(diff) : '—', st.startedCount ? diffClass(diff) : '')),
       el('p', { class: 'lc-proj', id: 'listProjection', text: projectionText(st) }),
-      el('button', { type: 'button', class: 'btn btn-primary btn-block', id: 'listOpen', text: 'Ver lista de compras', onclick: openList }));
+      el('button', { type: 'button', class: 'btn btn-primary btn-block', id: 'listOpen', text: 'Ver lista de compras', onclick: () => { listView.itemId = null; openList(); } }));
   }
+
+  /** Which product the list sheet shows in detail, if any. */
+  const listView = { itemId: null };
 
   function openList() {
     renderList();
@@ -723,6 +775,10 @@
   function renderList() {
     const st = listStats();
     const body = $('#listBody');
+    const detail = listView.itemId && st.rows.find((r) => r.i.id === listView.itemId);
+    $('#listSearch').closest('.search').hidden = Boolean(detail);
+    if (detail) { body.replaceChildren(itemDetail(detail)); body.scrollTop = 0; return; }
+    listView.itemId = null;
     const scroll = body.scrollTop;
     const query = fold($('#listSearch').value.trim());
     const terms = query.split(/\s+/).filter(Boolean);
@@ -745,33 +801,33 @@
     }
     for (const [catId, rows] of groups) {
       const c = catById(catId);
-      const bought = rows.filter((r) => r.bought);
+      const bought = rows.filter((r) => r.started);
       const budget = rows.reduce((t, r) => t + r.i.budget, 0);
       const paid = bought.reduce((t, r) => t + r.paid, 0);
-      const boughtBudget = bought.reduce((t, r) => t + r.i.budget, 0);
-      const diff = paid - boughtBudget;
+      const diff = paid - bought.reduce((t, r) => t + r.compare, 0);
       parts.push(el('div', { class: 'list-cat' },
         el('h3', null, dot(c ? c.color : '#5B6A62'), c ? c.name : 'Sin categoría'),
         el('span', { class: 'list-cat-sum' }, `${fmtUSD(paid)} de ${fmtUSD(budget)}`,
           bought.length ? el('span', { class: `i-diff ${diffClass(diff)}`, text: fmtDiff(diff) }) : null)));
       const wrap = el('div', { class: 'items' });
       for (const r of rows) {
-        const d = r.paid - r.i.budget;
-        const pct = fmtPct(r.paid, r.i.budget);
-        const right = r.bought
+        const d = r.paid - r.compare;
+        const pct = fmtPct(r.paid, r.compare);
+        const progress = r.plan ? `${qtyFmt.format(r.qty)} de ${qtyFmt.format(r.plan.n)} ${r.plan.unit}`.trim() : r.i.qty;
+        const right = r.started
           ? el('span', { class: 'i-amt' }, el('span', { class: 'i-paid', text: fmtUSD(r.paid) }),
             el('span', { class: `i-diff ${diffClass(d)}`, text: pct ? `${fmtDiff(d)} · ${pct}` : fmtDiff(d) }))
           : el('span', { class: 'i-amt' }, el('span', { class: 'i-budget', text: fmtUSD(r.i.budget) }), el('span', { class: 'i-state', text: 'Pendiente' }));
         wrap.append(el('button', {
-          type: 'button', class: `item-row${r.bought ? ` is-bought ${diffClass(d)}` : ''}`, 'data-item': r.i.id,
-          'aria-label': r.bought
-            ? `${r.i.name}: pagado ${fmtUSD(r.paid)}, presupuesto ${fmtUSD(r.i.budget)}, diferencia ${fmtDiff(d)}. Editar lo pagado`
+          type: 'button', class: `item-row${r.complete ? ' is-bought' : r.partial ? ' is-partial' : ''}${r.started ? ` ${diffClass(d)}` : ''}`, 'data-item': r.i.id,
+          'aria-label': r.started
+            ? `${r.i.name}: ${r.partial ? `comprado ${progress}, ` : ''}pagado ${fmtUSD(r.paid)}, diferencia ${fmtDiff(d)}. Ver sus compras`
             : `${r.i.name}, ${r.i.qty}: presupuesto ${fmtUSD(r.i.budget)}. Anotar lo pagado`,
-          onclick: () => buyItem(r.i),
+          onclick: () => buyItem(r),
         },
-        el('span', { class: 'i-check', 'aria-hidden': 'true' }, r.bought ? icon('check') : null),
+        el('span', { class: 'i-check', 'aria-hidden': 'true' }, r.complete ? icon('check') : null),
         el('span', { class: 'i-main' }, el('span', { class: 'i-name', text: r.i.name }),
-          el('span', { class: 'i-qty', text: r.bought ? `${r.i.qty} · presupuesto ${fmtUSD(r.i.budget)}` : r.i.qty })),
+          el('span', { class: 'i-qty', text: r.partial ? `${progress} comprados` : r.started ? `${r.i.qty} · presupuesto ${fmtUSD(r.i.budget)}` : r.i.qty })),
         right));
       }
       parts.push(wrap);
@@ -781,11 +837,63 @@
     body.scrollTop = scroll;
   }
 
-  /** A product not bought yet opens a new payment; a bought one opens its latest payment to correct it. */
-  function buyItem(item) {
-    const payments = paymentsOf(item.id).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  /** A product not bought yet opens a new payment for the whole quantity; one with purchases shows them. */
+  function buyItem(r) {
+    if (r.started) {
+      listView.itemId = r.i.id;
+      renderList();
+      return;
+    }
+    listView.itemId = null;
     $('#listDialog').close();
-    openExpense(payments[0] || null, payments.length ? null : item, true);
+    openExpense(null, r.i, true);
+  }
+
+  function itemDetail(r) {
+    const { i, plan } = r;
+    const unitPrice = (usd, n) => (plan && n > 0 ? `${fmtUSD(usd / n)} por ${plan.unit || 'unidad'}` : '');
+    const d = r.paid - r.compare;
+    const status = r.complete ? (i.done ? 'Completo (cerrado a mano)' : 'Completo') : 'En partes';
+    const lines = [
+      el('p', { text: `Plan: ${i.qty} por ${fmtUSD(i.budget)}${plan ? ` (${unitPrice(i.budget, plan.n)})` : ''}.` }),
+      plan ? el('p', null, el('b', { text: `Comprado: ${qtyFmt.format(r.qty)} de ${qtyFmt.format(plan.n)} ${plan.unit}`.trim() }), ` · ${status}`) : el('p', { text: status }),
+      el('p', null, `Según el plan, eso cuesta ${fmtUSD(r.compare)}. Pagaste ${fmtUSD(r.paid)}: `,
+        el('b', { class: `i-diff-inline ${diffClass(d)}`, text: `${fmtDiff(d)}${r.compare > 0 ? ` (${fmtPct(r.paid, r.compare)})` : ''}` }), '.'),
+      plan && r.qty > 0 ? el('p', { text: `Precio real: ${unitPrice(r.paid, r.qty)}.` }) : null,
+    ];
+    const pays = el('div', { class: 'pays' });
+    for (const e of [...r.payments].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))) {
+      pays.append(el('button', {
+        type: 'button', class: 'pay-row', onclick: () => { $('#listDialog').close(); openExpense(e, null, true); },
+        'aria-label': `Compra del ${dayLabel(e.date)}, ${e.qty ? `${qtyFmt.format(e.qty)} ${plan ? plan.unit : ''}, ` : ''}${fmtAmount(e.amount, e.currency)}. Editar`,
+      },
+      el('span', { class: 'e-main' }, el('span', { class: 'e-title', text: e.qty && plan ? `${qtyFmt.format(e.qty)} ${plan.unit}` : 'Compra' }), el('span', { class: 'e-meta', text: dayLabel(e.date) })),
+      el('span', { class: 'e-amt' }, el('span', { class: 'e-primary', text: fmtAmount(e.amount, e.currency) }))));
+    }
+    const doneBtn = r.started && !r.complete
+      ? el('button', { type: 'button', class: 'btn btn-secondary btn-block', id: 'markDone', text: 'Dar por completo', onclick: () => setDone(i, true) })
+      : i.done ? el('button', { type: 'button', class: 'btn btn-secondary btn-block', id: 'markDone', text: 'Volver a abrir (faltó comprar)', onclick: () => setDone(i, false) }) : null;
+    return el('div', { id: 'itemDetail', class: 'item-detail' },
+      el('button', { type: 'button', class: 'link-btn', id: 'backToList', text: '← Volver a la lista', onclick: () => { listView.itemId = null; renderList(); } }),
+      el('h3', { text: i.name }),
+      ...lines,
+      el('h4', { text: 'Compras' }),
+      pays,
+      el('button', {
+        type: 'button', class: `btn ${r.complete ? 'btn-secondary' : 'btn-primary'} btn-block`, id: 'addPurchase', text: 'Agregar otra compra',
+        onclick: () => { $('#listDialog').close(); openExpense(null, i, true); },
+      }),
+      doneBtn);
+  }
+
+  function setDone(item, done) {
+    const target = itemById(item.id);
+    if (!target) return;
+    if (done) target.done = true;
+    else delete target.done;
+    persist();
+    renderList();
+    render();
   }
 
   function entryList(list, showLedger, ledger) {
@@ -905,6 +1013,18 @@
     resetDelete();
     clearErrors();
     if (item) form.ledger = 'vacation';
+    // Quantity: a new purchase starts with what is still to buy; an edit shows what that payment bought.
+    const linked = item || (existing && existing.itemId ? itemById(existing.itemId) : null);
+    const plan = linked ? plannedQty(linked) : null;
+    let startQty = '';
+    if (existing && existing.qty) startQty = qtyFmt.format(existing.qty);
+    else if (existing && plan) startQty = qtyFmt.format(plan.n); // older payment: it bought the whole product
+    else if (plan) {
+      const bought = paymentsOf(linked.id).reduce((t, e) => t + (e.qty > 0 ? e.qty : plan.n), 0);
+      startQty = qtyFmt.format(round3(Math.max(plan.n - bought, 0)) || plan.n);
+    }
+    $('#itemQty').value = startQty;
+    $('#qtyError').hidden = true;
     syncExpenseForm(existing ? existing.categoryId : item ? item.categoryId : ui.filterCat);
     $('#expenseDialog').showModal();
     $('#amount').focus();
@@ -920,7 +1040,11 @@
     const line = $('#itemLine');
     line.hidden = !item;
     line.replaceChildren();
-    if (item) line.append(el('b', { text: item.name }), ` · ${item.qty} · presupuesto ${fmtUSD(item.budget)}. Escribe lo que pagaste de verdad.`);
+    const plan = item ? plannedQty(item) : null;
+    $('#qtyWrap').hidden = !plan;
+    if (plan) $('#qtyUnit').textContent = plan.unit;
+    if (item) line.append(el('b', { text: item.name }), el('span', { id: 'itemCost' }));
+    updateItemCost();
     updateMoreSummary();
     const chips = $('#catChips');
     const current = selectedCat || null;
@@ -928,6 +1052,18 @@
       el('input', { type: 'radio', name: 'category', value: c.id, checked: c.id === current }),
       dot(c.color), c.name)));
     updateAmountHint();
+  }
+
+  /** What the plan says the typed quantity costs, so the real price can be compared at the till. */
+  function updateItemCost() {
+    const span = document.getElementById('itemCost');
+    const item = form.itemId ? itemById(form.itemId) : null;
+    if (!span || !item) return;
+    const plan = plannedQty(item);
+    const qty = plan ? parseQty($('#itemQty').value) : NaN;
+    span.textContent = plan && qty > 0
+      ? ` · plan: ${item.qty} por ${fmtUSD(item.budget)}. Según el plan, ${qtyFmt.format(qty)} ${plan.unit} cuestan ${fmtUSD(item.budget * qty / plan.n)}. Escribe lo que pagaste de verdad.`
+      : ` · ${item.qty} · presupuesto ${fmtUSD(item.budget)}. Escribe lo que pagaste de verdad.`;
   }
 
   /** One collapsed line for the optional details, so quick add asks only amount and category. */
@@ -964,8 +1100,8 @@
     if (input) input.setAttribute('aria-invalid', 'true');
   }
   function clearErrors() {
-    ['#amountError', '#catError', '#dateError'].forEach((id) => { $(id).hidden = true; });
-    ['#amount', '#date'].forEach((id) => $(id).removeAttribute('aria-invalid'));
+    ['#amountError', '#catError', '#dateError', '#qtyError'].forEach((id) => { $(id).hidden = true; });
+    ['#amount', '#date', '#itemQty'].forEach((id) => $(id).removeAttribute('aria-invalid'));
   }
 
   function saveExpense(event) {
@@ -985,6 +1121,12 @@
     } else if (form.currency === 'VES' && !rate) {
       showError('#amountError', 'Define la tasa de cambio antes de guardar un monto en Bs.', amountInput);
       firstBad = firstBad || amountInput;
+    }
+    const linkedPlan = form.itemId && form.ledger === 'vacation' && itemById(form.itemId) ? plannedQty(itemById(form.itemId)) : null;
+    const qty = linkedPlan ? parseQty($('#itemQty').value) : NaN;
+    if (linkedPlan && !(qty >= 0.001 && qty <= 1e9)) {
+      showError('#qtyError', `Escribe cuánto compraste, por ejemplo 5 ${linkedPlan.unit}.`, $('#itemQty'));
+      firstBad = firstBad || $('#itemQty');
     }
     if (!checked) {
       showError('#catError', 'Elige una categoría.');
@@ -1011,7 +1153,10 @@
       note: cleanText($('#note').value, 120),
       provider: form.ledger === 'home' ? cleanText($('#provider').value, 60) : '',
     };
-    if (form.itemId && form.ledger === 'vacation' && itemById(form.itemId)) record.itemId = form.itemId;
+    if (form.itemId && form.ledger === 'vacation' && itemById(form.itemId)) {
+      record.itemId = form.itemId;
+      if (plannedQty(itemById(form.itemId))) record.qty = round3(qty);
+    }
     if (form.editing) {
       const i = state.expenses.findIndex((e) => e.id === form.editing.id);
       if (i >= 0) state.expenses[i] = record;
@@ -1429,11 +1574,11 @@
     return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
   }
   function exportCSV() {
-    const header = ['Fecha', 'Tipo', 'Sección', 'Categoría', 'Nota', 'Proveedor', 'Monto', 'Moneda', 'Tasa (Bs por USD)', 'USD', 'Producto de la lista'];
+    const header = ['Fecha', 'Tipo', 'Sección', 'Categoría', 'Nota', 'Proveedor', 'Monto', 'Moneda', 'Tasa (Bs por USD)', 'USD', 'Producto de la lista', 'Cantidad'];
     const expenseRows = state.expenses.map((e) => {
       const c = catById(e.categoryId);
       return [e.date, 'Gasto', LEDGER_NAMES[e.ledger], c ? c.name : '', e.note, e.provider, e.amount.toFixed(2),
-        e.currency === 'VES' ? 'Bs' : 'USD', e.rate ? String(e.rate) : '', usdOf(e).toFixed(2), e.itemId && itemById(e.itemId) ? itemById(e.itemId).name : ''];
+        e.currency === 'VES' ? 'Bs' : 'USD', e.rate ? String(e.rate) : '', usdOf(e).toFixed(2), e.itemId && itemById(e.itemId) ? itemById(e.itemId).name : '', e.qty ? String(e.qty) : ''];
     });
     const fundRows = state.funds.map((f) => [f.date, 'Fondos', '', '', f.note, '', f.amount.toFixed(2),
       f.currency === 'VES' ? 'Bs' : 'USD', f.rate ? String(f.rate) : '', usdOf(f).toFixed(2)]);
@@ -1514,6 +1659,7 @@
     for (const r of rows) {
       const product = { id: r.id, categoryId: catIdOf.get(r.category), name: r.name, qty: r.qty, budget: r.budget };
       const i = state.items.findIndex((x) => x.id === r.id);
+      if (i >= 0 && state.items[i].done) product.done = true;
       if (i >= 0) state.items[i] = product;
       else state.items.push(product);
     }
@@ -1532,9 +1678,9 @@
       return;
     }
     const items = state.items;
-    const links = state.expenses.filter((e) => e.itemId).map((e) => [e.id, e.itemId]);
+    const links = state.expenses.filter((e) => e.itemId).map((e) => [e.id, { itemId: e.itemId, qty: e.qty }]);
     state.items = [];
-    for (const e of state.expenses) delete e.itemId;
+    for (const e of state.expenses) { delete e.itemId; delete e.qty; }
     persist();
     renderSettings();
     render();
@@ -1543,7 +1689,12 @@
       run: () => {
         state.items = items;
         const linkOf = new Map(links);
-        for (const e of state.expenses) if (linkOf.has(e.id)) e.itemId = linkOf.get(e.id);
+        for (const e of state.expenses) {
+          if (!linkOf.has(e.id)) continue;
+          const link = linkOf.get(e.id);
+          e.itemId = link.itemId;
+          if (link.qty) e.qty = link.qty;
+        }
         persist();
         if ($('#settingsDialog').open) renderSettings();
         render();
@@ -1552,12 +1703,16 @@
   }
 
   function exportListCSV() {
-    const header = ['Rubro', 'Producto', 'Compra sugerida', 'Presupuesto (USD)', 'Pagado (USD)', 'Diferencia (USD)', 'Diferencia (%)', 'Estado'];
+    const header = ['Rubro', 'Producto', 'Compra sugerida', 'Cantidad comprada', 'Presupuesto (USD)', 'Presupuesto de lo comprado (USD)',
+      'Pagado (USD)', 'Diferencia (USD)', 'Diferencia (%)', 'Precio plan por unidad (USD)', 'Precio real por unidad (USD)', 'Unidad', 'Estado'];
     const rows = listStats().rows.map((r) => {
       const c = catById(r.i.categoryId);
-      const diff = r.paid - r.i.budget;
-      return [c ? c.name : '', r.i.name, r.i.qty, r.i.budget.toFixed(2), r.bought ? r.paid.toFixed(2) : '', r.bought ? diff.toFixed(2) : '',
-        r.bought && r.i.budget > 0 ? ((diff / r.i.budget) * 100).toFixed(1) : '', r.bought ? 'Comprado' : 'Pendiente'];
+      const diff = r.paid - r.compare;
+      const unit = (n, usd) => (r.plan && n > 0 ? (usd / n).toFixed(4) : '');
+      return [c ? c.name : '', r.i.name, r.i.qty, r.started && r.plan ? String(r.qty) : '', r.i.budget.toFixed(2),
+        r.started ? r.compare.toFixed(2) : '', r.started ? r.paid.toFixed(2) : '', r.started ? diff.toFixed(2) : '',
+        r.started && r.compare > 0 ? ((diff / r.compare) * 100).toFixed(1) : '', r.plan ? unit(r.plan.n, r.i.budget) : '',
+        r.started ? unit(r.qty, r.paid) : '', r.plan ? r.plan.unit : '', r.complete ? 'Comprado' : r.partial ? 'En partes' : 'Pendiente'];
     });
     const csv = '\ufeff' + [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
     download(`waterline-lista-${todayISO()}.csv`, csv, 'text/csv;charset=utf-8');
@@ -1638,6 +1793,7 @@
     });
     $('#fundsDate').addEventListener('input', () => { $('#fundsDateError').hidden = true; $('#fundsDate').removeAttribute('aria-invalid'); });
     $('#deleteFunds').addEventListener('click', deleteFunds);
+    $('#itemQty').addEventListener('input', () => { $('#qtyError').hidden = true; $('#itemQty').removeAttribute('aria-invalid'); updateItemCost(); });
     $('#listSearch').addEventListener('input', () => { renderList(); $('#listBody').scrollTop = 0; });
 
     document.querySelectorAll('dialog').forEach((d) => {
