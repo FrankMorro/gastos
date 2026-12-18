@@ -610,12 +610,25 @@
   const ui = { tab: 'everyday', month: monthOf(todayISO()), filterCat: null, search: '' };
   const lastLevels = new Map();
 
+  const gaugeScroll = new Map(); // where each ledger's row of gauges was scrolled to
+
   function render() {
     renderHeader();
     renderTabs();
     const panel = $('#panel');
+    // The panel is rebuilt on every change: keep the gauge row's position and the focused gauge.
+    const oldRow = panel.querySelector('.gauges');
+    if (oldRow) gaugeScroll.set(oldRow.dataset.row, oldRow.scrollLeft);
+    const focusedCat = document.activeElement && document.activeElement.closest && document.activeElement.closest('.gauge')
+      ? document.activeElement.dataset.cat : null;
     panel.setAttribute('aria-labelledby', `tab-${ui.tab}`);
     panel.replaceChildren(ui.tab === 'history' ? historyView() : ledgerView(ui.tab));
+    const row = panel.querySelector('.gauges');
+    if (row && gaugeScroll.has(ui.tab)) row.scrollLeft = gaugeScroll.get(ui.tab);
+    if (focusedCat) {
+      const again = panel.querySelector(`.gauge[data-cat="${focusedCat}"]`);
+      if (again) again.focus({ preventScroll: true });
+    }
   }
 
   function renderHeader() {
@@ -704,7 +717,7 @@
 
     if (ui.filterCat && !cats.some((c) => c.id === ui.filterCat)) ui.filterCat = null;
 
-    const gauges = el('div', { class: 'gauges', role: 'group', 'aria-label': `Presupuestos de ${LEDGER_NAMES[ledger]}. Elige uno para filtrar la lista.` });
+    const gauges = el('div', { class: 'gauges', 'data-row': ledger, role: 'group', 'aria-label': `Presupuestos de ${LEDGER_NAMES[ledger]}. Elige uno para filtrar la lista.` });
     const pending = [];
     for (const { c, left, over } of gaugeStats(ledger, ui.month)) {
       const level = c.budget > 0 ? Math.min(1, Math.max(0, left / c.budget)) : 0;
@@ -715,6 +728,7 @@
         type: 'button',
         class: 'gauge' + (over ? ' is-over' : '') + (c.budget === 0 ? ' is-unset' : '') + (level === 0 ? ' is-empty' : ''),
         'aria-pressed': String(ui.filterCat === c.id),
+        'data-cat': c.id,
         'aria-label': `${c.name}: ${valueText}${c.budget > 0 ? ` de ${fmtUSD(c.budget)}` : ', sin presupuesto'}`,
         onclick: () => { ui.filterCat = ui.filterCat === c.id ? null : c.id; render(); },
       },
