@@ -27,17 +27,18 @@
     ['home', 'Otras reparaciones', '#5B6A62', 5],
   ];
 
-  // Trip budget from the vacation plan workbook (Presupuesto sheet, 1 REF = US$1), $1,306.80 in total.
+  // Trip categories from the vacation plan. Budgets start at 0 on purpose: this code is public, so the
+  // owner types the amounts in settings and they stay on the device.
   const VACATION_CATEGORIES = [
-    ['vacation', 'Carnes', '#9C5A3C', 456.66],
-    ['vacation', 'Lácteos y huevos', '#2F6FB0', 199.88],
-    ['vacation', 'Despensa', '#8A6D1F', 151.92],
-    ['vacation', 'Vegetales', '#2E7D5B', 173.68],
-    ['vacation', 'Hallacas', '#B5651D', 29.65],
-    ['vacation', 'Postres', '#B0456B', 82.94],
-    ['vacation', 'Frutas', '#7A4FA0', 3.47],
-    ['vacation', 'Panadería', '#5E6B9E', 116.2],
-    ['vacation', 'Bebidas', '#3D7F8C', 92.4],
+    ['vacation', 'Carnes', '#9C5A3C', 0],
+    ['vacation', 'Lácteos y huevos', '#2F6FB0', 0],
+    ['vacation', 'Despensa', '#8A6D1F', 0],
+    ['vacation', 'Vegetales', '#2E7D5B', 0],
+    ['vacation', 'Hallacas', '#B5651D', 0],
+    ['vacation', 'Postres', '#B0456B', 0],
+    ['vacation', 'Frutas', '#7A4FA0', 0],
+    ['vacation', 'Panadería', '#5E6B9E', 0],
+    ['vacation', 'Bebidas', '#3D7F8C', 0],
   ];
 
   const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
