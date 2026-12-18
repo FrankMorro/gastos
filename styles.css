@@ -363,3 +363,4 @@ td.is-none { color: #66756D; }
 }
 .item-detail > .btn { margin-top: 14px; }
 #qtyWrap { margin-bottom: 12px; }
+.g-band { display: block; height: 5px; margin: -3px 8px 5px; border-radius: 3px; background: var(--c, #5B6A62); }

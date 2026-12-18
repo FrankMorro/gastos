@@ -581,6 +581,13 @@
     return d;
   }
 
+  /** A thin strip in the category color at the foot of its gauge; the water itself stays tannin brown. */
+  function bandOf(color) {
+    const b = el('span', { class: 'g-band', 'aria-hidden': 'true' });
+    b.style.setProperty('--c', color);
+    return b;
+  }
+
   let toastTimer = 0;
   function toast(message, action) {
     const t = $('#toast');
@@ -712,6 +719,7 @@
         onclick: () => { ui.filterCat = ui.filterCat === c.id ? null : c.id; render(); },
       },
       staff,
+      bandOf(c.color),
       el('span', { class: 'g-name' }, dot(c.color), c.name),
       el('span', { class: 'g-val', text: over ? `−${fmtUSD(-left)}` : fmtUSD(left) }),
       el('span', { class: 'g-of', text: c.budget > 0 ? `de ${fmtUSD(c.budget)}` : 'Sin presupuesto' }));
