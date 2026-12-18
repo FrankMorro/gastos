@@ -1,0 +1,1377 @@
+'use strict';
+
+(function () {
+  const STORE_KEY = 'waterline-v1';
+  const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+  const BACKUP_NUDGE_DAYS = 30;
+  const LEDGERS = ['everyday', 'home', 'vacation'];
+  const LEDGER_NAMES = { everyday: 'Diario', home: 'Hogar', vacation: 'Vacaciones' };
+  // A trip ledger has one budget for the whole trip instead of one per month: the trip crosses months.
+  const isTrip = (ledger) => ledger === 'vacation';
+  const PALETTE = ['#2E7D5B', '#2F6FB0', '#8A6D1F', '#7A4FA0', '#B0456B', '#B5651D', '#3D7F8C', '#5E6B9E', '#9C5A3C', '#5B6A62'];
+  const DEFAULT_CATEGORIES = [
+    // Starting budgets add up to $300 a month (250 everyday + 50 home); the owner edits them in settings.
+    ['everyday', 'Comida', '#2E7D5B', 100],
+    ['everyday', 'Transporte', '#2F6FB0', 30],
+    ['everyday', 'Servicios y cuentas', '#8A6D1F', 50],
+    ['everyday', 'Salud', '#7A4FA0', 25],
+    ['everyday', 'Personal', '#B0456B', 15],
+    ['everyday', 'Salidas', '#B5651D', 15],
+    ['everyday', 'Educación', '#3D7F8C', 5],
+    ['everyday', 'Otros', '#5B6A62', 10],
+    ['home', 'Plomería', '#2F6FB0', 10],
+    ['home', 'Electricidad', '#8A6D1F', 10],
+    ['home', 'Electrodomésticos', '#5E6B9E', 10],
+    ['home', 'Pintura y albañilería', '#9C5A3C', 10],
+    ['home', 'Jardín y limpieza', '#2E7D5B', 5],
+    ['home', 'Otras reparaciones', '#5B6A62', 5],
+  ];
+
+  // Trip budget from the vacation plan workbook (Presupuesto sheet, 1 REF = US$1), $1,306.80 in total.
+  const VACATION_CATEGORIES = [
+    ['vacation', 'Carnes', '#9C5A3C', 456.66],
+    ['vacation', 'Lácteos y huevos', '#2F6FB0', 199.88],
+    ['vacation', 'Despensa', '#8A6D1F', 151.92],
+    ['vacation', 'Vegetales', '#2E7D5B', 173.68],
+    ['vacation', 'Hallacas', '#B5651D', 29.65],
+    ['vacation', 'Postres', '#B0456B', 82.94],
+    ['vacation', 'Frutas', '#7A4FA0', 3.47],
+    ['vacation', 'Panadería', '#5E6B9E', 116.2],
+    ['vacation', 'Bebidas', '#3D7F8C', 92.4],
+  ];
+
+  const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
+  const COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+
+  /* ---------- Formatting and parsing ---------- */
+
+  const usdFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+  const numFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const rateFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  const fmtUSD = (n) => usdFmt.format(n);
+  const fmtBs = (n) => numFmt.format(n) + ' Bs';
+  const fmtAmount = (amount, currency) => (currency === 'USD' ? fmtUSD(amount) : fmtBs(amount));
+  const round2 = (n) => Math.round(n * 100) / 100;
+  const pad = (n) => String(n).padStart(2, '0');
+
+  function isoFromDate(d) {
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+  function todayISO() { return isoFromDate(new Date()); }
+  function monthOf(iso) { return iso.slice(0, 7); }
+  function shiftMonth(month, delta) {
+    const [y, m] = month.split('-').map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+  }
+  function monthLabel(month, style = 'long') {
+    const [y, m] = month.split('-').map(Number);
+    const text = new Date(y, m - 1, 1).toLocaleDateString('es-VE', { month: style, year: 'numeric' });
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  function monthName(month) {
+    const [y, m] = month.split('-').map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString('es-VE', { month: 'long' });
+  }
+  function dayLabel(iso) {
+    if (iso === todayISO()) return 'Hoy';
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    if (iso === isoFromDate(y)) return 'Ayer';
+    const [Y, M, D] = iso.split('-').map(Number);
+    const text = new Date(Y, M - 1, D).toLocaleDateString('es-VE', { weekday: 'short', month: 'short', day: 'numeric' });
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  function isValidISODate(s) {
+    if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    const [Y, M, D] = s.split('-').map(Number);
+    const d = new Date(Y, M - 1, D);
+    return Y >= 1900 && Y <= 2200 && d.getFullYear() === Y && d.getMonth() === M - 1 && d.getDate() === D;
+  }
+  function daysSince(isoTime) {
+    const then = new Date(isoTime);
+    const a = new Date(then.getFullYear(), then.getMonth(), then.getDate());
+    const now = new Date();
+    const b = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.round((b - a) / 86400000);
+  }
+
+  /**
+   * Accepts "1,048.50", "1.048,50", "20", "20,5", "$ 12". A single separator
+   * followed by exactly three digits is read as thousands when asked to.
+   */
+  function parseNumber(raw, { maxDecimals = 2, threeDigitIsThousands = true } = {}) {
+    let s = String(raw == null ? '' : raw).replace(/\s/g, '');
+    s = s.replace(/^(\$|usd|bs\.?)/i, '').replace(/(usd|bs\.?)$/i, '');
+    if (!/^\d[\d.,]*$/.test(s)) return NaN;
+    const hasDot = s.includes('.');
+    const hasComma = s.includes(',');
+    let normalized;
+    if (hasDot && hasComma) {
+      const dec = s.lastIndexOf('.') > s.lastIndexOf(',') ? '.' : ',';
+      const thou = dec === '.' ? ',' : '.';
+      const parts = s.split(dec);
+      if (parts.length !== 2) return NaN;
+      normalized = parts[0].split(thou).join('') + '.' + parts[1];
+    } else if (hasDot || hasComma) {
+      const parts = s.split(hasDot ? '.' : ',');
+      if (parts.length > 2) {
+        if (parts.slice(1).some((p) => p.length !== 3)) return NaN;
+        normalized = parts.join('');
+      } else if (parts[1].length === 3 && threeDigitIsThousands) {
+        normalized = parts.join('');
+      } else {
+        normalized = parts[0] + '.' + parts[1];
+      }
+    } else {
+      normalized = s;
+    }
+    if (!/^\d+(\.\d*)?$/.test(normalized)) return NaN;
+    if ((normalized.split('.')[1] || '').length > maxDecimals) return NaN;
+    return Number(normalized);
+  }
+
+  /* ---------- State ---------- */
+
+  function uid() {
+    if (window.crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  const seedCategories = (rows) => rows.map(([ledger, name, color, budget]) => ({ id: uid(), ledger, name, color, budget }));
+
+  function defaultState() {
+    return {
+      version: 2,
+      rate: { bsPerUsd: null, updatedAt: null },
+      lastExportAt: null,
+      categories: seedCategories([...DEFAULT_CATEGORIES, ...VACATION_CATEGORIES]),
+      expenses: [],
+      funds: [],
+    };
+  }
+
+  const isNum = (n, min, max) => typeof n === 'number' && Number.isFinite(n) && n >= min && n <= max;
+  const cleanText = (s, max) => (typeof s === 'string' ? s.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, max) : '');
+  const isTime = (s) => typeof s === 'string' && s.length <= 40 && !Number.isNaN(Date.parse(s));
+
+  /** Validates untrusted data (storage or an imported file). Never trusts shape or types. */
+  function sanitizeState(raw) {
+    if (!raw || typeof raw !== 'object' || (raw.version !== 1 && raw.version !== 2)) return null;
+    const out = { version: 2, rate: { bsPerUsd: null, updatedAt: null }, lastExportAt: null, categories: [], expenses: [], funds: [] };
+    let dropped = 0;
+    if (raw.rate && typeof raw.rate === 'object') {
+      if (isNum(raw.rate.bsPerUsd, 0.0001, 1e9)) out.rate.bsPerUsd = raw.rate.bsPerUsd;
+      if (isTime(raw.rate.updatedAt)) out.rate.updatedAt = new Date(raw.rate.updatedAt).toISOString();
+    }
+    if (isTime(raw.lastExportAt)) out.lastExportAt = new Date(raw.lastExportAt).toISOString();
+
+    const catIds = new Set();
+    for (const c of Array.isArray(raw.categories) ? raw.categories.slice(0, 200) : []) {
+      const name = c && cleanText(c.name, 40);
+      if (!c || !ID_RE.test(c.id) || catIds.has(c.id) || !LEDGERS.includes(c.ledger) || !COLOR_RE.test(c.color) || !isNum(c.budget, 0, 1e9) || !name) {
+        dropped++;
+        continue;
+      }
+      catIds.add(c.id);
+      out.categories.push({ id: c.id, ledger: c.ledger, name, color: c.color, budget: round2(c.budget) });
+    }
+    if (!out.categories.length) return null;
+    // Version 1 had no vacation ledger: add the trip plan once. From version 2 on, a deleted category stays deleted.
+    if (raw.version === 1 && !out.categories.some((c) => c.ledger === 'vacation')) {
+      out.categories.push(...seedCategories(VACATION_CATEGORIES));
+    }
+
+    const ledgerOf = new Map(out.categories.map((c) => [c.id, c.ledger]));
+    const expIds = new Set();
+    for (const e of Array.isArray(raw.expenses) ? raw.expenses.slice(0, 100000) : []) {
+      const ok = e && ID_RE.test(e.id) && !expIds.has(e.id) && ledgerOf.get(e.categoryId) === e.ledger &&
+        isNum(e.amount, 0.01, 1e12) && (e.currency === 'USD' || e.currency === 'VES') && isValidISODate(e.date);
+      const rate = e && isNum(e.rate, 0.0001, 1e9) ? e.rate : null;
+      if (!ok || (e.currency === 'VES' && rate === null)) {
+        dropped++;
+        continue;
+      }
+      expIds.add(e.id);
+      out.expenses.push({
+        id: e.id, ledger: e.ledger, categoryId: e.categoryId, amount: round2(e.amount), currency: e.currency,
+        rate, date: e.date, note: cleanText(e.note, 120), provider: cleanText(e.provider, 60),
+      });
+    }
+    // Funds are optional: backups made before balances existed have none.
+    const fundIds = new Set();
+    for (const f of Array.isArray(raw.funds) ? raw.funds.slice(0, 20000) : []) {
+      const rate = f && isNum(f.rate, 0.0001, 1e9) ? f.rate : null;
+      const ok = f && ID_RE.test(f.id) && !fundIds.has(f.id) && isNum(f.amount, 0.01, 1e12) &&
+        (f.currency === 'USD' || f.currency === 'VES') && isValidISODate(f.date) && !(f.currency === 'VES' && rate === null);
+      if (!ok) {
+        dropped++;
+        continue;
+      }
+      fundIds.add(f.id);
+      out.funds.push({ id: f.id, amount: round2(f.amount), currency: f.currency, rate, date: f.date, note: cleanText(f.note, 120) });
+    }
+    return { state: out, dropped };
+  }
+
+  let storageOk = true;
+  let state = load();
+
+  function load() {
+    let text = null;
+    try {
+      text = localStorage.getItem(STORE_KEY);
+    } catch (err) {
+      storageOk = false;
+      return defaultState();
+    }
+    if (!text) return defaultState();
+    try {
+      const result = sanitizeState(JSON.parse(text));
+      if (result) return result.state;
+    } catch (err) { /* fall through to recovery */ }
+    try { localStorage.setItem(`${STORE_KEY}-unreadable-${Date.now()}`, text); } catch (err) { /* ignore */ }
+    queueMicrotask(() => toast('No se pudieron leer los datos guardados. Se guardó una copia y la app empezó de cero.'));
+    return defaultState();
+  }
+
+  function persist(options = {}) {
+    if (!storageOk) return false;
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      if (!options.fromSync) scheduleSync();
+      return true;
+    } catch (err) {
+      toast('No se pudo guardar. El almacenamiento del navegador está lleno o bloqueado. Exporta una copia de seguridad ahora.');
+      return false;
+    }
+  }
+
+  const usdOf = (e) => (e.currency === 'USD' ? e.amount : e.amount / e.rate);
+  const catById = (id) => state.categories.find((c) => c.id === id);
+  const catsOf = (ledger) => state.categories.filter((c) => c.ledger === ledger);
+  const expensesIn = (month, ledger) => state.expenses.filter((e) => monthOf(e.date) === month && (!ledger || e.ledger === ledger));
+  /** Expenses a ledger's budget counts: the whole trip for a trip ledger, otherwise one month. */
+  const budgetExpenses = (ledger, month) => (isTrip(ledger) ? state.expenses.filter((e) => e.ledger === ledger) : expensesIn(month, ledger));
+  const sumUSD = (list) => list.reduce((t, e) => t + usdOf(e), 0);
+  /** Account balance across all time and every ledger: funds added minus everything spent. */
+  const balanceUSD = () => sumUSD(state.funds) - sumUSD(state.expenses);
+
+  /* ---------- Sync with the owner's server (optional) ---------- */
+  // Local saving never waits for the server. With a key on this device, every change is sent to
+  // /api/state and merged with the other devices' changes (see sync.js).
+  const SYNC_META = `${STORE_KEY}-sync`; // { rev, base }: the last copy this device and the server agreed on
+  const SYNC_SECRET = `${STORE_KEY}-key`; // the access key typed on this device
+  const SYNC_MESSAGES = {
+    off: 'Sin conectar. Tus datos están solo en este dispositivo.',
+    syncing: 'Sincronizando…',
+    offline: 'Sin conexión. Se sincroniza cuando vuelva la señal.',
+    badkey: 'La clave no es correcta. Escríbela de nuevo.',
+    locked: 'Demasiados intentos con una clave incorrecta. Espera 15 minutos.',
+    error: 'No se pudo sincronizar. Se reintentará más tarde.',
+  };
+  const sync = { status: 'off', lastAt: null, running: null, again: false, timer: 0, available: null };
+
+  function readSecret() {
+    try { return localStorage.getItem(SYNC_SECRET) || ''; } catch (err) { return ''; }
+  }
+  const syncEnabled = () => /^https?:$/.test(location.protocol) && Boolean(readSecret());
+  const normalized = (s) => { const r = sanitizeState(s); return r ? r.state : s; };
+
+  function readSyncMeta() {
+    try {
+      const meta = JSON.parse(localStorage.getItem(SYNC_META) || 'null');
+      if (meta && Number.isInteger(meta.rev) && meta.rev >= 0) {
+        const base = meta.base ? sanitizeState(meta.base) : null;
+        return { rev: meta.rev, base: base ? base.state : null };
+      }
+    } catch (err) { /* start over */ }
+    return { rev: 0, base: null };
+  }
+  function writeSyncMeta(rev, base) {
+    try { localStorage.setItem(SYNC_META, JSON.stringify({ rev, base })); } catch (err) { /* next sync retries */ }
+  }
+  function forgetSync() {
+    try {
+      localStorage.removeItem(SYNC_SECRET);
+      localStorage.removeItem(SYNC_META);
+    } catch (err) { /* ignore */ }
+  }
+
+  function setSync(status) {
+    const before = sync.status;
+    sync.status = status;
+    if (status === 'ok') sync.lastAt = new Date();
+    // A wrong key is forgotten at once, so it cannot keep failing and lock the account.
+    if (status === 'badkey') { try { localStorage.removeItem(SYNC_SECRET); } catch (err) { /* ignore */ } }
+    if (status !== before && (status === 'badkey' || status === 'locked')) toast(SYNC_MESSAGES[status]);
+    renderSyncStatus();
+  }
+  function syncMessage() {
+    if (sync.status === 'ok' && sync.lastAt) {
+      return `Sincronizado a las ${sync.lastAt.toLocaleTimeString('es-VE', { hour: 'numeric', minute: '2-digit' })}.`;
+    }
+    return SYNC_MESSAGES[sync.status] || SYNC_MESSAGES.off;
+  }
+  function renderSyncStatus() {
+    const line = document.getElementById('syncStatus');
+    if (line) line.textContent = syncMessage();
+  }
+
+  async function api(method, body) {
+    const headers = { authorization: `Bearer ${readSecret()}` };
+    if (body) headers['content-type'] = 'application/json';
+    const res = await fetch('/api/state', { method, headers, cache: 'no-store', body: body ? JSON.stringify(body) : undefined });
+    let data = null;
+    try { data = await res.json(); } catch (err) { /* empty or not JSON */ }
+    return { status: res.status, data };
+  }
+
+  /** Puts the merged copy on screen, keeping any change the owner made while the network call ran. */
+  function adoptMerged(merged, before) {
+    const current = normalized(state);
+    const next = WaterlineSync.sameState(current, before) ? merged : WaterlineSync.merge3(before, current, merged);
+    if (!WaterlineSync.sameState(next, current)) {
+      state = next;
+      persist({ fromSync: true });
+      render();
+    }
+    if (!WaterlineSync.sameState(next, merged)) sync.again = true;
+  }
+
+  async function syncOnce() {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = normalized(state);
+      let got;
+      try { got = await api('GET'); } catch (err) { return setSync('offline'); }
+      if (got.status === 401) return setSync('badkey');
+      if (got.status === 429) return setSync('locked');
+      if (got.status !== 200 || !got.data || !Number.isInteger(got.data.rev)) return setSync('error');
+      const parsed = got.data.state ? sanitizeState(got.data.state) : null;
+      if (got.data.state && !parsed) return setSync('error');
+      const remote = parsed ? parsed.state : null;
+      const meta = readSyncMeta();
+      let merged = before;
+      if (remote) merged = meta.base ? WaterlineSync.merge3(meta.base, before, remote) : WaterlineSync.firstSync(before, remote);
+      if (remote && WaterlineSync.sameState(merged, remote)) {
+        writeSyncMeta(got.data.rev, remote);
+        adoptMerged(remote, before);
+        return setSync('ok');
+      }
+      let put;
+      try { put = await api('PUT', { rev: got.data.rev, state: merged }); } catch (err) { return setSync('offline'); }
+      if (put.status === 409) continue; // another device saved first: merge again on top of it
+      if (put.status === 401) return setSync('badkey');
+      if (put.status === 429) return setSync('locked');
+      if (put.status !== 200 || !put.data || !Number.isInteger(put.data.rev)) return setSync('error');
+      writeSyncMeta(put.data.rev, merged);
+      adoptMerged(merged, before);
+      return setSync('ok');
+    }
+    return setSync('error');
+  }
+
+  function syncNow() {
+    if (!syncEnabled()) return Promise.resolve();
+    if (sync.running) { sync.again = true; return sync.running; }
+    if (sync.status !== 'ok') { sync.status = 'syncing'; renderSyncStatus(); }
+    sync.running = (async () => {
+      try {
+        do { sync.again = false; await syncOnce(); } while (sync.again && sync.status === 'ok');
+      } finally {
+        sync.running = null;
+      }
+    })();
+    return sync.running;
+  }
+  /**
+   * Is there a server behind this page? On GitHub Pages or any static host there is none (404).
+   * HEAD gets 405 from the real handler without counting as a failed key.
+   */
+  async function probeSync() {
+    if (!/^https?:$/.test(location.protocol)) { sync.available = false; return; }
+    try {
+      const res = await fetch('/api/state', { method: 'HEAD', cache: 'no-store' });
+      sync.available = res.status !== 404;
+    } catch (err) {
+      return; // offline: ask again next time the app opens
+    }
+    if ($('#settingsDialog').open) renderSettings();
+  }
+
+  function scheduleSync() {
+    if (!syncEnabled()) return;
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(syncNow, 1200);
+  }
+
+  async function connectSync(input, errorP) {
+    const key = input.value.trim();
+    if (key.length < 12) {
+      errorP.textContent = 'La clave tiene al menos 12 caracteres.';
+      errorP.hidden = false;
+      input.focus();
+      return;
+    }
+    try {
+      localStorage.setItem(SYNC_SECRET, key);
+      localStorage.removeItem(SYNC_META);
+    } catch (err) {
+      toast('Este navegador no deja guardar la clave.');
+      return;
+    }
+    await syncNow();
+    renderSettings();
+    if (sync.status === 'ok') toast('Dispositivo conectado');
+  }
+
+  /* ---------- DOM helpers (text only, never HTML) ---------- */
+
+  const $ = (sel) => document.querySelector(sel);
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') node.className = v;
+        else if (k === 'text') node.textContent = v;
+        else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+        else node.setAttribute(k, v === true ? '' : String(v));
+      }
+    }
+    for (const child of children.flat()) {
+      if (child == null || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+  function icon(name) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(ns, 'use');
+    use.setAttribute('href', `#i-${name}`);
+    svg.append(use);
+    return svg;
+  }
+  function dot(color) {
+    const d = el('span', { class: 'dot', 'aria-hidden': 'true' });
+    d.style.setProperty('--c', color);
+    return d;
+  }
+
+  let toastTimer = 0;
+  function toast(message, action) {
+    const t = $('#toast');
+    // A modal dialog makes everything outside it inert, so the toast lives inside the open one.
+    const openDialogs = document.querySelectorAll('dialog[open]');
+    const host = openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;
+    if (t.parentNode !== host) host.append(t);
+    t.replaceChildren(el('span', { text: message }));
+    if (action) {
+      t.append(el('button', { type: 'button', text: action.label, onclick: () => { hideToast(); action.run(); } }));
+    }
+    t.classList.add('is-on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, action ? 6000 : 3500);
+  }
+  function hideToast() { $('#toast').classList.remove('is-on'); }
+
+  /* ---------- View state ---------- */
+
+  const ui = { tab: 'everyday', month: monthOf(todayISO()), filterCat: null, search: '' };
+  const lastLevels = new Map();
+
+  function render() {
+    renderHeader();
+    renderTabs();
+    const panel = $('#panel');
+    panel.setAttribute('aria-labelledby', `tab-${ui.tab}`);
+    panel.replaceChildren(ui.tab === 'history' ? historyView() : ledgerView(ui.tab));
+  }
+
+  function renderHeader() {
+    $('#monthLabel').textContent = monthLabel(ui.month);
+    const figure = $('#figure');
+    if (ui.tab === 'history') {
+      const totals = LEDGERS.map((l) => [l, sumUSD(expensesIn(ui.month, l))]);
+      $('#figureLabel').textContent = 'Gastado este mes';
+      figure.textContent = fmtUSD(totals.reduce((t, [, v]) => t + v, 0));
+      figure.classList.remove('is-over');
+      $('#figureSub').textContent = totals.map(([l, v]) => `${LEDGER_NAMES[l]} ${fmtUSD(v)}`).join(' · ');
+    } else {
+      const trip = isTrip(ui.tab);
+      const budget = catsOf(ui.tab).reduce((t, c) => t + c.budget, 0);
+      const spent = sumUSD(budgetExpenses(ui.tab, ui.month));
+      const left = budget - spent;
+      $('#figureLabel').textContent = trip
+        ? (left >= 0 ? 'Queda para el viaje' : 'Excedido en el viaje')
+        : (left >= 0 ? 'Queda este mes' : 'Excedido este mes');
+      figure.textContent = fmtUSD(Math.abs(left));
+      figure.classList.toggle('is-over', left < 0);
+      const overNames = gaugeStats(ui.tab, ui.month).filter((g) => g.over).map((g) => g.c.name);
+      const sub = $('#figureSub');
+      sub.replaceChildren(`${fmtUSD(spent)} gastado de ${fmtUSD(budget)}`);
+      if (overNames.length) {
+        sub.append(' · ', el('b', { class: 'over-note', text: `${overNames.length} excedida${overNames.length === 1 ? '' : 's'}: ${overNames.join(', ')}` }));
+      } else {
+        sub.append(` · ${LEDGER_NAMES[ui.tab]}`);
+      }
+    }
+
+    const balance = balanceUSD();
+    const overdrawn = balance < -0.004;
+    $('#balanceValue').textContent = overdrawn ? `−${fmtUSD(-balance)}` : fmtUSD(balance);
+    $('#balance').classList.toggle('is-over', overdrawn);
+    $('#balanceNote').textContent = !state.funds.length ? 'Agrega tus fondos iniciales' : overdrawn ? 'En negativo' : 'Disponible';
+
+    const chip = $('#rateChip');
+    const r = state.rate;
+    chip.replaceChildren();
+    chip.classList.remove('is-stale');
+    if (!r.bsPerUsd) {
+      chip.classList.add('is-stale');
+      chip.append(icon('alert'), 'Define la tasa de cambio');
+    } else {
+      const age = r.updatedAt ? daysSince(r.updatedAt) : Infinity;
+      const ageText = age <= 0 ? 'actualizada hoy' : age === 1 ? 'de hace 1 día · actualizar' : `de hace ${age} días · actualizar`;
+      if (age > 0) {
+        chip.classList.add('is-stale');
+        chip.append(icon('alert'));
+      }
+      chip.append('1 USD = ', el('b', { text: `${rateFmt.format(r.bsPerUsd)} Bs` }), ` · ${ageText}`);
+    }
+    chip.setAttribute('aria-label', `${chip.textContent}. Cambiar la tasa de cambio`);
+
+    const needsBackup = state.expenses.length >= 10 &&
+      (!state.lastExportAt || daysSince(state.lastExportAt) >= BACKUP_NUDGE_DAYS);
+    $('#backupBadge').hidden = !needsBackup;
+    $('#openSettings').setAttribute('aria-label', needsBackup ? 'Ajustes, presupuestos y copia de seguridad (se recomienda hacer una copia)' : 'Ajustes, presupuestos y copia de seguridad');
+  }
+
+  function renderTabs() {
+    document.querySelectorAll('.tab').forEach((t) => {
+      const on = t.dataset.tab === ui.tab;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+    });
+  }
+
+  /** Per-category budget state for one ledger (one month, or the whole trip). Over-budget categories come first. */
+  function gaugeStats(ledger, month) {
+    const spentBy = new Map();
+    for (const e of budgetExpenses(ledger, month)) spentBy.set(e.categoryId, (spentBy.get(e.categoryId) || 0) + usdOf(e));
+    const stats = catsOf(ledger).map((c, order) => {
+      const left = c.budget - (spentBy.get(c.id) || 0);
+      return { c, left, over: left < -0.004, order };
+    });
+    return stats.sort((a, b) => (a.over === b.over ? (a.over ? a.left - b.left : a.order - b.order) : a.over ? -1 : 1));
+  }
+
+  function ledgerView(ledger) {
+    const frag = document.createDocumentFragment();
+    const cats = catsOf(ledger);
+    const trip = isTrip(ledger);
+    const monthExp = budgetExpenses(ledger, ui.month);
+
+    if (ui.filterCat && !cats.some((c) => c.id === ui.filterCat)) ui.filterCat = null;
+
+    const gauges = el('div', { class: 'gauges', role: 'group', 'aria-label': `Presupuestos de ${LEDGER_NAMES[ledger]}. Elige uno para filtrar la lista.` });
+    const pending = [];
+    for (const { c, left, over } of gaugeStats(ledger, ui.month)) {
+      const level = c.budget > 0 ? Math.min(1, Math.max(0, left / c.budget)) : 0;
+      const water = el('div', { class: 'water' });
+      const staff = el('div', { class: 'staff', 'aria-hidden': 'true' }, water);
+      const valueText = over ? `${fmtUSD(-left)} excedido` : `${fmtUSD(left)} disponible`;
+      const btn = el('button', {
+        type: 'button',
+        class: 'gauge' + (over ? ' is-over' : '') + (c.budget === 0 ? ' is-unset' : '') + (level === 0 ? ' is-empty' : ''),
+        'aria-pressed': String(ui.filterCat === c.id),
+        'aria-label': `${c.name}: ${valueText}${c.budget > 0 ? ` de ${fmtUSD(c.budget)}` : ', sin presupuesto'}`,
+        onclick: () => { ui.filterCat = ui.filterCat === c.id ? null : c.id; render(); },
+      },
+      staff,
+      el('span', { class: 'g-name' }, dot(c.color), c.name),
+      el('span', { class: 'g-val', text: over ? `−${fmtUSD(-left)}` : fmtUSD(left) }),
+      el('span', { class: 'g-of', text: c.budget > 0 ? `de ${fmtUSD(c.budget)}` : 'Sin presupuesto' }));
+      gauges.append(btn);
+
+      const key = `${ledger}:${c.id}`;
+      const from = lastLevels.has(key) ? lastLevels.get(key) : level;
+      water.style.height = `${from * 100}%`;
+      if (from !== level) pending.push(() => { water.style.height = `${level * 100}%`; });
+      lastLevels.set(key, level);
+    }
+    if (pending.length) requestAnimationFrame(() => requestAnimationFrame(() => pending.forEach((f) => f())));
+    frag.append(gauges);
+
+    const filtered = ui.filterCat ? monthExp.filter((e) => e.categoryId === ui.filterCat) : monthExp;
+    const head = el('div', { class: 'section-head' },
+      el('h2', { text: ui.filterCat ? `${catById(ui.filterCat).name} ${trip ? 'en el viaje' : 'este mes'}` : (trip ? 'Gastos del viaje' : 'Este mes') }));
+    if (ui.filterCat) {
+      head.append(el('button', { type: 'button', class: 'link-btn', text: 'Ver todo', onclick: () => { ui.filterCat = null; render(); } }));
+    }
+    frag.append(head, entryList(filtered, false, ledger));
+    return frag;
+  }
+
+  function entryList(list, showLedger, ledger) {
+    const wrap = el('div', { class: 'entries' });
+    if (!list.length) {
+      const where = ui.search ? 'Ningún gasto coincide con esa búsqueda.'
+        : isTrip(ledger) ? 'Aún no hay gastos del viaje.' : `Aún no hay gastos en ${monthName(ui.month)}.`;
+      const what = ledger === 'home' ? 'una reparación o un mantenimiento' : isTrip(ledger) ? 'la primera compra del viaje' : 'el primero';
+      wrap.append(el('div', { class: 'empty' },
+        el('strong', { text: where }),
+        ui.search ? 'Prueba otra palabra o borra la búsqueda.' : `Toca “Agregar gasto” para registrar ${what}.`));
+      return wrap;
+    }
+    const sorted = [...list].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    let currentDay = null;
+    let dayTotal = null;
+    for (const e of sorted) {
+      if (e.date !== currentDay) {
+        currentDay = e.date;
+        const dayList = sorted.filter((x) => x.date === currentDay);
+        dayTotal = el('span', { text: fmtUSD(sumUSD(dayList)) });
+        wrap.append(el('div', { class: 'day' }, el('span', { text: dayLabel(currentDay) }), dayTotal));
+      }
+      const c = catById(e.categoryId);
+      // When the title already falls back to the category, the meta line does not repeat it.
+      const meta = [e.note && c ? c.name : null, e.provider, showLedger || !e.note ? LEDGER_NAMES[e.ledger] : null].filter(Boolean).join(' · ');
+      const secondary = e.currency === 'VES' ? `≈ ${fmtUSD(usdOf(e))}` : e.rate ? `≈ ${fmtBs(e.amount * e.rate)}` : '';
+      wrap.append(el('button', {
+        type: 'button', class: 'entry', onclick: () => openExpense(e),
+        'aria-label': `${e.note || (c ? c.name : 'Gasto')}, ${fmtAmount(e.amount, e.currency)}, ${meta}. Editar`,
+      },
+      dot(c ? c.color : '#5B6A62'),
+      el('span', { class: 'e-main' }, el('span', { class: 'e-title', text: e.note || (c ? c.name : 'Gasto') }), el('span', { class: 'e-meta', text: meta })),
+      el('span', { class: 'e-amt' }, el('span', { class: 'e-primary', text: fmtAmount(e.amount, e.currency) }), secondary && el('span', { class: 'e-secondary', text: secondary }))));
+    }
+    return wrap;
+  }
+
+  function historyView() {
+    const frag = document.createDocumentFragment();
+    const input = el('input', {
+      class: 'input', type: 'search', id: 'searchInput', placeholder: 'Buscar notas, proveedores, categorías',
+      'aria-label': 'Buscar en este mes', autocomplete: 'off', value: ui.search,
+    });
+    input.addEventListener('input', () => {
+      ui.search = input.value;
+      const list = frag.ownerDocument.querySelector('#historyList');
+      list.replaceChildren(entryList(filterSearch(expensesIn(ui.month)), true));
+    });
+    frag.append(el('div', { class: 'search' }, icon('search'), input));
+
+    const table = el('table', null,
+      el('thead', null, el('tr', null, ['Mes', ...LEDGERS.map((l) => LEDGER_NAMES[l]), 'Total'].map((h) => el('th', { scope: 'col', text: h })))));
+    const tbody = el('tbody');
+    for (let i = 5; i >= 0; i--) {
+      const m = shiftMonth(ui.month, -i);
+      const lists = LEDGERS.map((l) => expensesIn(m, l));
+      // A month with no records shows a dash, so it never reads as recorded zero spending.
+      const cell = (list) => (list.length ? el('td', { text: fmtUSD(sumUSD(list)) }) : el('td', { class: 'is-none', text: '—', 'aria-label': 'Sin registros' }));
+      tbody.append(el('tr', { class: i === 0 ? 'is-current' : null },
+        el('th', { scope: 'row', text: monthLabel(m, 'short').replace('.', '').replace(' de ', ' ') }), lists.map(cell), cell(lists.flat())));
+    }
+    table.append(tbody);
+    frag.append(el('div', { class: 'section-head' }, el('h2', { text: 'Últimos seis meses (USD)' })), el('div', { class: 'table-wrap' }, table));
+    const monthFunds = state.funds.filter((f) => monthOf(f.date) === ui.month).sort((a, b) => (a.date < b.date ? 1 : -1));
+    frag.append(el('div', { class: 'section-head' }, el('h2', { text: 'Fondos agregados este mes' }),
+      el('span', { class: 'section-total', text: fmtUSD(sumUSD(monthFunds)) })));
+    const fundsWrap = el('div', { class: 'entries' });
+    if (!monthFunds.length) {
+      fundsWrap.append(el('div', { class: 'empty' }, el('strong', { text: 'No se agregaron fondos este mes.' }), 'Usa “Agregar fondos” arriba para registrar el dinero que entra.'));
+    }
+    for (const f of monthFunds) {
+      const secondary = f.currency === 'VES' ? `≈ ${fmtUSD(usdOf(f))}` : f.rate ? `≈ ${fmtBs(f.amount * f.rate)}` : '';
+      fundsWrap.append(el('button', {
+        type: 'button', class: 'entry entry-fund', onclick: () => openFunds(f),
+        'aria-label': `${f.note || 'Fondos'}, más ${fmtAmount(f.amount, f.currency)}, ${dayLabel(f.date)}. Editar`,
+      },
+      el('span', { class: 'fund-mark', 'aria-hidden': 'true' }, icon('plus')),
+      el('span', { class: 'e-main' }, el('span', { class: 'e-title', text: f.note || 'Fondos agregados' }), el('span', { class: 'e-meta', text: dayLabel(f.date) })),
+      el('span', { class: 'e-amt' }, el('span', { class: 'e-primary', text: `+${fmtAmount(f.amount, f.currency)}` }), secondary && el('span', { class: 'e-secondary', text: secondary }))));
+    }
+    frag.append(fundsWrap);
+    frag.append(el('div', { class: 'section-head' }, el('h2', { text: 'Todos los gastos del mes' })));
+    frag.append(el('div', { id: 'historyList' }, entryList(filterSearch(expensesIn(ui.month)), true)));
+    return frag;
+  }
+
+  function filterSearch(list) {
+    const q = ui.search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((e) => {
+      const c = catById(e.categoryId);
+      return [e.note, e.provider, c && c.name, LEDGER_NAMES[e.ledger]].some((s) => s && s.toLowerCase().includes(q));
+    });
+  }
+
+  /* ---------- Expense sheet ---------- */
+
+  const form = { ledger: 'everyday', currency: 'USD', editing: null };
+
+  function openExpense(existing) {
+    form.editing = existing || null;
+    form.ledger = existing ? existing.ledger : LEDGERS.includes(ui.tab) ? ui.tab : 'everyday';
+    let lastCurrency = 'USD';
+    try { lastCurrency = localStorage.getItem(`${STORE_KEY}-currency`) === 'VES' ? 'VES' : 'USD'; } catch (err) { /* ignore */ }
+    form.currency = existing ? existing.currency : lastCurrency;
+    $('#expenseTitle').textContent = existing ? 'Editar gasto' : 'Agregar gasto';
+    $('#amount').value = existing ? numFmt.format(existing.amount).replace(/,/g, '') : '';
+    $('#note').value = existing ? existing.note : '';
+    $('#provider').value = existing ? existing.provider : '';
+    $('#date').value = existing ? existing.date : (ui.month === monthOf(todayISO()) ? todayISO() : `${ui.month}-01`);
+    $('#deleteZone').hidden = !existing;
+    $('#moreFields').open = Boolean(existing && (existing.note || existing.provider));
+    updateMoreSummary();
+    resetDelete();
+    clearErrors();
+    syncExpenseForm(existing ? existing.categoryId : ui.filterCat);
+    $('#expenseDialog').showModal();
+    $('#amount').focus();
+  }
+
+  function syncExpenseForm(selectedCat) {
+    document.querySelectorAll('#expenseForm [data-ledger]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ledger === form.ledger)));
+    document.querySelectorAll('#expenseForm [data-cur]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cur === form.currency)));
+    $('#providerWrap').hidden = form.ledger !== 'home';
+    updateMoreSummary();
+    const chips = $('#catChips');
+    const current = selectedCat || null;
+    chips.replaceChildren(...catsOf(form.ledger).map((c) => el('label', { class: 'chip' },
+      el('input', { type: 'radio', name: 'category', value: c.id, checked: c.id === current }),
+      dot(c.color), c.name)));
+    updateAmountHint();
+  }
+
+  /** One collapsed line for the optional details, so quick add asks only amount and category. */
+  function updateMoreSummary() {
+    const date = $('#date').value;
+    const parts = [isValidISODate(date) ? dayLabel(date) : 'Elige una fecha'];
+    const note = $('#note').value.trim();
+    const provider = $('#provider').value.trim();
+    parts.push(note || (form.ledger === 'home' ? 'Agrega una nota o un proveedor' : 'Agrega una nota'));
+    if (note && provider && form.ledger === 'home') parts.push(provider);
+    $('#moreSummary').textContent = parts.join(' · ');
+  }
+
+  function updateAmountHint() {
+    const hint = $('#amountHint');
+    const amount = parseNumber($('#amount').value);
+    const rate = form.editing && form.editing.currency === form.currency && form.editing.rate ? form.editing.rate : state.rate.bsPerUsd;
+    hint.replaceChildren();
+    if (form.currency === 'VES' && !rate) {
+      hint.append('Los montos en Bs necesitan una tasa de cambio. ',
+        el('button', { type: 'button', class: 'link-btn', text: 'Definir tasa', onclick: () => openRate() }));
+      return;
+    }
+    if (!(amount > 0) || !rate) return;
+    hint.textContent = form.currency === 'VES'
+      ? `≈ ${fmtUSD(amount / rate)} a ${rateFmt.format(rate)} Bs por dólar`
+      : `≈ ${fmtBs(amount * rate)} a ${rateFmt.format(rate)} Bs por dólar`;
+  }
+
+  function showError(id, message, input) {
+    const p = $(id);
+    p.textContent = message;
+    p.hidden = false;
+    if (input) input.setAttribute('aria-invalid', 'true');
+  }
+  function clearErrors() {
+    ['#amountError', '#catError', '#dateError'].forEach((id) => { $(id).hidden = true; });
+    ['#amount', '#date'].forEach((id) => $(id).removeAttribute('aria-invalid'));
+  }
+
+  function saveExpense(event) {
+    event.preventDefault();
+    clearErrors();
+    const amountInput = $('#amount');
+    const amount = parseNumber(amountInput.value);
+    const checked = $('#catChips input:checked');
+    const date = $('#date').value;
+    const keepRate = form.editing && form.editing.currency === form.currency && form.editing.rate;
+    const rate = keepRate ? form.editing.rate : state.rate.bsPerUsd;
+    let firstBad = null;
+
+    if (!(amount >= 0.01 && amount <= 1e12)) {
+      showError('#amountError', 'Escribe un monto mayor que cero, por ejemplo 12.50.', amountInput);
+      firstBad = firstBad || amountInput;
+    } else if (form.currency === 'VES' && !rate) {
+      showError('#amountError', 'Define la tasa de cambio antes de guardar un monto en Bs.', amountInput);
+      firstBad = firstBad || amountInput;
+    }
+    if (!checked) {
+      showError('#catError', 'Elige una categoría.');
+      firstBad = firstBad || $('#catChips input');
+    }
+    if (!isValidISODate(date)) {
+      $('#moreFields').open = true;
+      showError('#dateError', 'Elige una fecha válida.', $('#date'));
+      firstBad = firstBad || $('#date');
+    }
+    if (firstBad) {
+      firstBad.focus();
+      return;
+    }
+
+    const record = {
+      id: form.editing ? form.editing.id : uid(),
+      ledger: form.ledger,
+      categoryId: checked.value,
+      amount: round2(amount),
+      currency: form.currency,
+      rate: rate || null,
+      date,
+      note: cleanText($('#note').value, 120),
+      provider: form.ledger === 'home' ? cleanText($('#provider').value, 60) : '',
+    };
+    if (form.editing) {
+      const i = state.expenses.findIndex((e) => e.id === form.editing.id);
+      if (i >= 0) state.expenses[i] = record;
+    } else {
+      state.expenses.push(record);
+    }
+    try { localStorage.setItem(`${STORE_KEY}-currency`, form.currency); } catch (err) { /* ignore */ }
+    const saved = persist();
+    $('#expenseDialog').close();
+    ui.tab = record.ledger;
+    ui.month = monthOf(record.date);
+    render();
+    const cat = catById(record.categoryId);
+    if (saved) toast(`${form.editing ? 'Actualizado' : 'Guardado'}: ${fmtAmount(record.amount, record.currency)} en ${cat.name}`);
+    if (saved && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+
+  let deleteTimer = 0;
+  function resetDelete() {
+    clearTimeout(deleteTimer);
+    const b = $('#deleteExpense');
+    b.classList.remove('is-armed');
+    b.querySelector('span').textContent = 'Eliminar gasto';
+  }
+  function deleteExpense() {
+    const b = $('#deleteExpense');
+    if (!b.classList.contains('is-armed')) {
+      b.classList.add('is-armed');
+      b.querySelector('span').textContent = 'Toca de nuevo para eliminar';
+      deleteTimer = setTimeout(resetDelete, 4000);
+      return;
+    }
+    const removed = form.editing;
+    const index = state.expenses.findIndex((e) => e.id === removed.id);
+    if (index < 0) return;
+    state.expenses.splice(index, 1);
+    persist();
+    $('#expenseDialog').close();
+    render();
+    toast('Gasto eliminado', {
+      label: 'Deshacer',
+      run: () => { state.expenses.splice(Math.min(index, state.expenses.length), 0, removed); persist(); render(); },
+    });
+  }
+
+  /* ---------- Funds sheet ---------- */
+
+  const fundsForm = { currency: 'USD', editing: null };
+
+  function openFunds(existing) {
+    fundsForm.editing = existing || null;
+    fundsForm.currency = existing ? existing.currency : 'USD';
+    $('#fundsTitle').textContent = existing ? 'Editar fondos' : 'Agregar fondos';
+    $('#fundsAmount').value = existing ? numFmt.format(existing.amount).replace(/,/g, '') : '';
+    $('#fundsNote').value = existing ? existing.note : '';
+    $('#fundsDate').value = existing ? existing.date : todayISO();
+    $('#fundsDeleteZone').hidden = !existing;
+    ['#fundsError', '#fundsDateError'].forEach((id) => { $(id).hidden = true; });
+    ['#fundsAmount', '#fundsDate'].forEach((id) => $(id).removeAttribute('aria-invalid'));
+    resetArmed($('#deleteFunds'), 'Eliminar este registro');
+    syncFundsCurrency();
+    $('#fundsDialog').showModal();
+    $('#fundsAmount').focus();
+  }
+
+  function fundsRate() {
+    const f = fundsForm.editing;
+    return f && f.currency === fundsForm.currency && f.rate ? f.rate : state.rate.bsPerUsd;
+  }
+
+  function syncFundsCurrency() {
+    document.querySelectorAll('#fundsForm [data-fcur]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.fcur === fundsForm.currency)));
+    const hint = $('#fundsHint');
+    const amount = parseNumber($('#fundsAmount').value);
+    const rate = fundsRate();
+    hint.replaceChildren();
+    if (fundsForm.currency === 'VES' && !rate) {
+      hint.append('Los montos en Bs necesitan una tasa de cambio. ', el('button', { type: 'button', class: 'link-btn', text: 'Definir tasa', onclick: () => openRate() }));
+      return;
+    }
+    if (!(amount > 0)) {
+      hint.textContent = `Saldo actual: ${fmtUSD(balanceUSD())}`;
+      return;
+    }
+    const usd = fundsForm.currency === 'VES' ? amount / rate : amount;
+    const delta = fundsForm.editing ? usd - usdOf(fundsForm.editing) : usd;
+    hint.textContent = (fundsForm.currency === 'VES' ? `≈ ${fmtUSD(usd)} · ` : '') + `Saldo después de guardar: ${fmtUSD(balanceUSD() + delta)}`;
+  }
+
+  function saveFunds(event) {
+    event.preventDefault();
+    const input = $('#fundsAmount');
+    const amount = parseNumber(input.value);
+    const date = $('#fundsDate').value;
+    const rate = fundsRate();
+    let bad = null;
+    if (!(amount >= 0.01 && amount <= 1e12)) {
+      $('#fundsError').textContent = 'Escribe un monto mayor que cero, por ejemplo 300.';
+      $('#fundsError').hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      bad = input;
+    } else if (fundsForm.currency === 'VES' && !rate) {
+      $('#fundsError').textContent = 'Define la tasa de cambio antes de agregar fondos en Bs.';
+      $('#fundsError').hidden = false;
+      bad = input;
+    }
+    if (!isValidISODate(date)) {
+      $('#fundsDateError').textContent = 'Elige una fecha válida.';
+      $('#fundsDateError').hidden = false;
+      $('#fundsDate').setAttribute('aria-invalid', 'true');
+      bad = bad || $('#fundsDate');
+    }
+    if (bad) { bad.focus(); return; }
+    const record = {
+      id: fundsForm.editing ? fundsForm.editing.id : uid(),
+      amount: round2(amount),
+      currency: fundsForm.currency,
+      rate: rate || null,
+      date,
+      note: cleanText($('#fundsNote').value, 120),
+    };
+    if (fundsForm.editing) {
+      const i = state.funds.findIndex((f) => f.id === fundsForm.editing.id);
+      if (i >= 0) state.funds[i] = record;
+    } else {
+      state.funds.push(record);
+    }
+    const saved = persist();
+    $('#fundsDialog').close();
+    render();
+    if (saved) toast(`${fundsForm.editing ? 'Actualizado' : 'Agregado'}: ${fmtAmount(record.amount, record.currency)} · saldo ${fmtUSD(balanceUSD())}`);
+  }
+
+  function resetArmed(btn, label) {
+    btn.classList.remove('is-armed');
+    btn.querySelector('span').textContent = label;
+  }
+
+  function deleteFunds() {
+    const b = $('#deleteFunds');
+    if (!b.classList.contains('is-armed')) {
+      b.classList.add('is-armed');
+      b.querySelector('span').textContent = 'Toca de nuevo para eliminar';
+      setTimeout(() => resetArmed(b, 'Eliminar este registro'), 4000);
+      return;
+    }
+    const removed = fundsForm.editing;
+    const index = state.funds.findIndex((f) => f.id === removed.id);
+    if (index < 0) return;
+    state.funds.splice(index, 1);
+    persist();
+    $('#fundsDialog').close();
+    render();
+    toast('Registro de fondos eliminado', {
+      label: 'Deshacer',
+      run: () => { state.funds.splice(Math.min(index, state.funds.length), 0, removed); persist(); render(); },
+    });
+  }
+
+  /* ---------- Rate sheet ---------- */
+
+  function openRate() {
+    const input = $('#rateInput');
+    input.value = state.rate.bsPerUsd ? String(state.rate.bsPerUsd) : '';
+    input.removeAttribute('aria-invalid');
+    $('#rateError').hidden = true;
+    $('#rateDialog').showModal();
+    input.focus();
+    input.select();
+  }
+  function saveRate(event) {
+    event.preventDefault();
+    const input = $('#rateInput');
+    const value = parseNumber(input.value, { maxDecimals: 6, threeDigitIsThousands: false });
+    if (!(value >= 0.0001 && value <= 1e9)) {
+      $('#rateError').textContent = 'Escribe cuántos bolívares cuesta un dólar, por ejemplo 52.40.';
+      $('#rateError').hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return;
+    }
+    state.rate = { bsPerUsd: value, updatedAt: new Date().toISOString() };
+    persist();
+    $('#rateDialog').close();
+    render();
+    if ($('#expenseDialog').open) updateAmountHint();
+    if ($('#fundsDialog').open) syncFundsCurrency();
+    toast(`Tasa guardada: 1 USD = ${rateFmt.format(value)} Bs`);
+  }
+
+  /* ---------- Settings sheet ---------- */
+
+  function openSettings() {
+    renderSettings();
+    $('#settingsDialog').showModal();
+  }
+
+  function renderSettings() {
+    const body = $('#settingsBody');
+    const used = new Map();
+    for (const e of state.expenses) used.set(e.categoryId, (used.get(e.categoryId) || 0) + 1);
+
+    const budgets = el('section', { class: 'set-section', 'aria-labelledby': 'setBudgets' },
+      el('h3', { id: 'setBudgets', text: 'Presupuestos (USD)' }),
+      el('p', { text: 'Diario y Hogar vuelven a este monto el día 1 de cada mes. Vacaciones es un solo presupuesto para todo el viaje.' }));
+    const errorP = el('p', { class: 'error', hidden: true, id: 'budgetError' });
+    for (const ledger of LEDGERS) {
+      budgets.append(el('p', { class: 'ledger-title', text: isTrip(ledger) ? `${LEDGER_NAMES[ledger]} (todo el viaje)` : `${LEDGER_NAMES[ledger]} (por mes)` }));
+      for (const c of catsOf(ledger)) {
+        const count = used.get(c.id) || 0;
+        budgets.append(el('div', { class: 'cat-row', 'data-id': c.id },
+          dot(c.color),
+          el('input', { class: 'input name', value: c.name, maxlength: 40, 'aria-label': `Nombre de ${c.name}` }),
+          el('input', { class: 'input budget', value: String(c.budget), inputmode: 'decimal', 'aria-label': `${isTrip(ledger) ? 'Presupuesto del viaje' : 'Presupuesto mensual'} de ${c.name} en USD` }),
+          el('button', {
+            type: 'button', class: 'icon-btn', 'aria-label': `Quitar ${c.name}`,
+            onclick: (ev) => {
+              const btn = ev.currentTarget;
+              if (count) {
+                toast(`${c.name} tiene ${count} gasto${count === 1 ? '' : 's'}. Muévelos o elimínalos primero.`);
+                return;
+              }
+              if (catsOf(ledger).length <= 1) {
+                toast('Cada sección necesita al menos una categoría.');
+                return;
+              }
+              // Same two-step pattern as deleting an expense: first tap arms, second removes.
+              if (!btn.classList.contains('is-armed')) {
+                btn.classList.add('is-armed');
+                btn.setAttribute('aria-label', `Toca de nuevo para quitar ${c.name}`);
+                toast(`Toca la papelera otra vez para quitar ${c.name}`);
+                setTimeout(() => {
+                  btn.classList.remove('is-armed');
+                  btn.setAttribute('aria-label', `Quitar ${c.name}`);
+                }, 4000);
+                return;
+              }
+              const index = state.categories.findIndex((x) => x.id === c.id);
+              const removed = state.categories[index];
+              state.categories.splice(index, 1);
+              persist();
+              renderSettings();
+              render();
+              toast(`Se quitó ${removed.name}`, {
+                label: 'Deshacer',
+                run: () => {
+                  state.categories.splice(Math.min(index, state.categories.length), 0, removed);
+                  persist();
+                  if ($('#settingsDialog').open) renderSettings();
+                  render();
+                },
+              });
+            },
+          }, icon('trash'))));
+      }
+    }
+    budgets.append(errorP, el('button', { type: 'button', class: 'btn btn-primary btn-block', text: 'Guardar presupuestos', onclick: saveBudgets }));
+
+    const newName = el('input', { class: 'input', maxlength: 40, placeholder: 'Nombre de la nueva categoría', 'aria-label': 'Nombre de la nueva categoría' });
+    const newLedger = el('select', { class: 'input select', 'aria-label': 'Sección de la nueva categoría' },
+      LEDGERS.map((l) => el('option', { value: l, text: LEDGER_NAMES[l] })));
+    const addCat = el('section', { class: 'set-section', 'aria-labelledby': 'setAdd' },
+      el('h3', { id: 'setAdd', text: 'Agregar una categoría' }),
+      el('div', { class: 'add-cat' }, newName, newLedger,
+        el('button', {
+          type: 'button', class: 'btn btn-secondary', text: 'Agregar categoría',
+          onclick: () => {
+            const name = cleanText(newName.value, 40);
+            if (!name) { toast('Escribe un nombre para la categoría.'); newName.focus(); return; }
+            if (state.categories.some((c) => c.ledger === newLedger.value && c.name.toLowerCase() === name.toLowerCase())) {
+              toast(`${name} ya existe en ${LEDGER_NAMES[newLedger.value]}.`);
+              return;
+            }
+            const color = PALETTE[catsOf(newLedger.value).length % PALETTE.length];
+            state.categories.push({ id: uid(), ledger: newLedger.value, name, color, budget: 0 });
+            persist();
+            renderSettings();
+            render();
+            toast(`Se agregó ${name}. Define su presupuesto arriba.`);
+          },
+        })));
+
+    const last = state.lastExportAt ? `Última copia: ${new Date(state.lastExportAt).toLocaleDateString('es-VE', { month: 'short', day: 'numeric', year: 'numeric' })}.` : 'Aún no hay copias.';
+    const fileInput = el('input', { type: 'file', accept: 'application/json,.json', 'aria-label': 'Restaurar desde un archivo de copia' });
+    fileInput.addEventListener('change', () => importBackup(fileInput));
+    const backup = el('section', { class: 'set-section', 'aria-labelledby': 'setBackup' },
+      el('h3', { id: 'setBackup', text: 'Copia de seguridad' }),
+      el('p', { text: `${readSecret() ? 'Tus datos están en este dispositivo y en tu servidor.' : 'Tus datos viven solo en este navegador, en este dispositivo.'} ${last} Exporta una copia con frecuencia y guárdala en Google Drive o en tu correo.` }),
+      el('div', { class: 'btn-row' },
+        el('button', { type: 'button', class: 'btn btn-secondary', text: 'Exportar copia', onclick: exportBackup }),
+        el('label', { class: 'btn btn-secondary file-label' }, 'Restaurar copia', fileInput),
+        el('button', { type: 'button', class: 'btn btn-secondary', text: 'Exportar CSV para Excel', onclick: exportCSV })),
+      el('div', { id: 'restoreConfirm', class: 'restore-confirm', hidden: true, role: 'alert' }));
+
+    const confirmInput = el('input', { class: 'input', autocomplete: 'off', placeholder: 'Escribe BORRAR', 'aria-label': 'Escribe BORRAR para confirmar' });
+    const eraseBtn = el('button', { type: 'button', class: 'btn btn-danger', disabled: true, text: 'Borrar todos los datos', onclick: eraseAll });
+    confirmInput.addEventListener('input', () => { eraseBtn.disabled = confirmInput.value.trim().toUpperCase() !== 'BORRAR'; });
+    const danger = el('section', { class: 'set-section', 'aria-labelledby': 'setErase' },
+      el('h3', { id: 'setErase', text: 'Borrar todos los datos' }),
+      el('p', { text: readSecret()
+        ? 'Elimina todos los gastos, los fondos, los presupuestos y la tasa de este dispositivo, de tu servidor y de tus otros dispositivos. Exporta una copia primero.'
+        : 'Elimina de este dispositivo todos los gastos, los fondos, los presupuestos y la tasa. Exporta una copia primero.' }),
+      el('div', { class: 'btn-row' }, confirmInput, eraseBtn));
+
+    body.replaceChildren(...[syncSection(), budgets, addCat, backup, danger].filter(Boolean));
+  }
+
+  function syncSection() {
+    // Only offered where a server exists (Netlify), or on a device that is already connected.
+    if (!readSecret() && sync.available !== true) return null;
+    const section = el('section', { class: 'set-section', 'aria-labelledby': 'setSync' }, el('h3', { id: 'setSync', text: 'Sincronización' }));
+    if (readSecret()) {
+      section.append(
+        el('p', { id: 'syncStatus', role: 'status', text: syncMessage() }),
+        el('div', { class: 'btn-row' },
+          el('button', { type: 'button', class: 'btn btn-secondary', id: 'syncNow', text: 'Sincronizar ahora', onclick: () => syncNow() }),
+          el('button', {
+            type: 'button', class: 'btn btn-secondary', id: 'syncDisconnect', text: 'Desconectar este dispositivo',
+            onclick: () => { forgetSync(); sync.status = 'off'; renderSettings(); toast('Dispositivo desconectado. Tus datos siguen aquí.'); },
+          })));
+      return section;
+    }
+    const input = el('input', { class: 'input', id: 'syncKey', type: 'password', autocomplete: 'current-password', maxlength: 200, 'aria-label': 'Clave de acceso', placeholder: 'Clave de acceso' });
+    const errorP = el('p', { class: 'error', hidden: true, id: 'syncKeyError' });
+    input.addEventListener('input', () => { errorP.hidden = true; });
+    section.append(
+      el('p', { text: 'Guarda tus datos en tu servidor para verlos en el celular y en la PC. Escribe la clave que configuraste en Netlify.' }),
+      el('p', { id: 'syncStatus', role: 'status', hidden: sync.status === 'off', text: syncMessage() }),
+      el('div', { class: 'btn-row' }, input,
+        el('button', { type: 'button', class: 'btn btn-primary', id: 'syncConnect', text: 'Conectar', onclick: () => connectSync(input, errorP) })),
+      errorP);
+    return section;
+  }
+
+  function saveBudgets() {
+    const rows = document.querySelectorAll('#settingsBody .cat-row');
+    const updates = [];
+    const err = $('#budgetError');
+    err.hidden = true;
+    for (const row of rows) {
+      const nameInput = row.querySelector('.name');
+      const budgetInput = row.querySelector('.budget');
+      const name = cleanText(nameInput.value, 40);
+      const budget = parseNumber(budgetInput.value.trim() === '' ? '0' : budgetInput.value);
+      nameInput.removeAttribute('aria-invalid');
+      budgetInput.removeAttribute('aria-invalid');
+      if (!name) {
+        nameInput.setAttribute('aria-invalid', 'true');
+        err.textContent = 'Cada categoría necesita un nombre.';
+        err.hidden = false;
+        nameInput.focus();
+        return;
+      }
+      if (!(budget >= 0 && budget <= 1e9)) {
+        budgetInput.setAttribute('aria-invalid', 'true');
+        err.textContent = `El presupuesto de ${name} debe ser un número, por ejemplo 150.`;
+        err.hidden = false;
+        budgetInput.focus();
+        return;
+      }
+      updates.push([row.dataset.id, name, round2(budget)]);
+    }
+    for (const [id, name, budget] of updates) {
+      const c = catById(id);
+      if (c) { c.name = name; c.budget = budget; }
+    }
+    persist();
+    $('#settingsDialog').close();
+    render();
+    toast('Presupuestos guardados');
+  }
+
+  function download(filename, text, type) {
+    const blob = new Blob([text], { type });
+    const url = URL.createObjectURL(blob);
+    const a = el('a', { href: url, download: filename });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportBackup() {
+    state.lastExportAt = new Date().toISOString();
+    persist();
+    download(`waterline-copia-${todayISO()}.json`, JSON.stringify({ ...state, exportedAt: state.lastExportAt }, null, 2), 'application/json');
+    renderSettings();
+    renderHeader();
+    toast('Copia descargada');
+  }
+
+  function csvCell(value) {
+    let v = value == null ? '' : String(value);
+    if (/^[=+\-@\t\r]/.test(v)) v = `'${v}`; // stop spreadsheet formula injection
+    return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+  }
+  function exportCSV() {
+    const header = ['Fecha', 'Tipo', 'Sección', 'Categoría', 'Nota', 'Proveedor', 'Monto', 'Moneda', 'Tasa (Bs por USD)', 'USD'];
+    const expenseRows = state.expenses.map((e) => {
+      const c = catById(e.categoryId);
+      return [e.date, 'Gasto', LEDGER_NAMES[e.ledger], c ? c.name : '', e.note, e.provider, e.amount.toFixed(2),
+        e.currency === 'VES' ? 'Bs' : 'USD', e.rate ? String(e.rate) : '', usdOf(e).toFixed(2)];
+    });
+    const fundRows = state.funds.map((f) => [f.date, 'Fondos', '', '', f.note, '', f.amount.toFixed(2),
+      f.currency === 'VES' ? 'Bs' : 'USD', f.rate ? String(f.rate) : '', usdOf(f).toFixed(2)]);
+    const rows = [...expenseRows, ...fundRows].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    const csv = '﻿' + [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+    download(`waterline-gastos-${todayISO()}.csv`, csv, 'text/csv;charset=utf-8');
+    toast('CSV descargado');
+  }
+
+  async function importBackup(input) {
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) { toast('Ese archivo es demasiado grande para ser una copia de Waterline.'); return; }
+    let result = null;
+    try {
+      result = sanitizeState(JSON.parse(await file.text()));
+    } catch (err) { result = null; }
+    if (!result) { toast('Ese archivo no es una copia de Waterline.'); return; }
+    const { state: next, dropped } = result;
+    const box = $('#restoreConfirm');
+    const msg = `¿Reemplazar todo lo de este dispositivo${readSecret() ? ' y de tu servidor' : ''} con esta copia? Tiene ${next.expenses.length} gastos, ${next.funds.length} registros de fondos y ${next.categories.length} categorías.` +
+      (dropped ? ` Se omitirán ${dropped} registros dañados.` : '');
+    const cancel = el('button', { type: 'button', class: 'btn btn-secondary', text: 'Conservar mis datos', onclick: () => { box.hidden = true; box.replaceChildren(); } });
+    const replace = el('button', {
+      type: 'button', class: 'btn btn-danger', text: 'Reemplazar con la copia',
+      onclick: () => {
+        state = next;
+        lastLevels.clear();
+        persist();
+        $('#settingsDialog').close();
+        render();
+        toast('Copia restaurada');
+      },
+    });
+    box.replaceChildren(el('p', { text: msg }), el('div', { class: 'btn-row' }, cancel, replace));
+    box.hidden = false;
+    cancel.focus();
+  }
+
+  function eraseAll() {
+    state = defaultState();
+    lastLevels.clear();
+    try {
+      localStorage.removeItem(`${STORE_KEY}-currency`);
+    } catch (err) { /* ignore */ }
+    persist();
+    $('#settingsDialog').close();
+    render();
+    toast('Se borraron todos los datos');
+  }
+
+  /* ---------- Wiring ---------- */
+
+  function init() {
+    $('#prevMonth').addEventListener('click', () => { ui.month = shiftMonth(ui.month, -1); render(); });
+    $('#nextMonth').addEventListener('click', () => { ui.month = shiftMonth(ui.month, 1); render(); });
+    $('#openSettings').addEventListener('click', openSettings);
+    $('#rateChip').addEventListener('click', openRate);
+    $('#addExpense').addEventListener('click', () => openExpense(null));
+
+    const tabs = [...document.querySelectorAll('.tab')];
+    tabs.forEach((t, i) => {
+      t.addEventListener('click', () => { ui.tab = t.dataset.tab; ui.filterCat = null; render(); });
+      t.addEventListener('keydown', (ev) => {
+        const step = ev.key === 'ArrowRight' ? 1 : ev.key === 'ArrowLeft' ? -1 : 0;
+        if (!step) return;
+        ev.preventDefault();
+        const next = tabs[(i + step + tabs.length) % tabs.length];
+        ui.tab = next.dataset.tab;
+        ui.filterCat = null;
+        render();
+        next.focus();
+      });
+    });
+
+    $('#expenseForm').addEventListener('submit', saveExpense);
+    $('#expenseForm').addEventListener('click', (ev) => {
+      const ledgerBtn = ev.target.closest('[data-ledger]');
+      const curBtn = ev.target.closest('[data-cur]');
+      if (ledgerBtn && ledgerBtn.dataset.ledger !== form.ledger) {
+        form.ledger = ledgerBtn.dataset.ledger;
+        syncExpenseForm(null);
+      }
+      if (curBtn) {
+        form.currency = curBtn.dataset.cur;
+        document.querySelectorAll('#expenseForm [data-cur]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cur === form.currency)));
+        updateAmountHint();
+      }
+    });
+    $('#amount').addEventListener('input', () => {
+      $('#amountError').hidden = true;
+      $('#amount').removeAttribute('aria-invalid');
+      updateAmountHint();
+    });
+    $('#catChips').addEventListener('change', () => { $('#catError').hidden = true; });
+    $('#date').addEventListener('input', () => { $('#dateError').hidden = true; $('#date').removeAttribute('aria-invalid'); updateMoreSummary(); });
+    $('#note').addEventListener('input', updateMoreSummary);
+    $('#provider').addEventListener('input', updateMoreSummary);
+    $('#deleteExpense').addEventListener('click', deleteExpense);
+    $('#rateForm').addEventListener('submit', saveRate);
+    $('#addFunds').addEventListener('click', () => openFunds(null));
+    $('#fundsForm').addEventListener('submit', saveFunds);
+    $('#fundsForm').addEventListener('click', (ev) => {
+      const cur = ev.target.closest('[data-fcur]');
+      if (cur) { fundsForm.currency = cur.dataset.fcur; syncFundsCurrency(); }
+    });
+    $('#fundsAmount').addEventListener('input', () => {
+      $('#fundsError').hidden = true;
+      $('#fundsAmount').removeAttribute('aria-invalid');
+      syncFundsCurrency();
+    });
+    $('#fundsDate').addEventListener('input', () => { $('#fundsDateError').hidden = true; $('#fundsDate').removeAttribute('aria-invalid'); });
+    $('#deleteFunds').addEventListener('click', deleteFunds);
+
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.addEventListener('close', () => {
+        const t = $('#toast');
+        if (d.contains(t)) document.body.append(t); // keep a pending Undo reachable
+      });
+      d.addEventListener('click', (ev) => {
+        if (ev.target.closest('[data-close]')) { d.close(); return; }
+        if (ev.target !== d) return;
+        const r = d.getBoundingClientRect();
+        const outside = ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+        if (outside) d.close();
+      });
+    });
+
+    if (!storageOk) toast('Este navegador bloquea el almacenamiento aquí, así que los gastos no se guardarán. Abre la app desde su dirección web.');
+    render();
+
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+
+    window.addEventListener('online', () => syncNow());
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
+    probeSync();
+    syncNow();
+  }
+
+  init();
+}());

@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#1F4B3A">
+  <meta name="description" content="Control de gastos privado y sin conexión, con presupuestos en USD y bolívares.">
+  <title>Waterline · Gastos</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="sync.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></g></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></g></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></g></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
+
+  <header class="shell">
+    <div class="shell-bar">
+      <div class="month-nav">
+        <button class="icon-btn" id="prevMonth" type="button" aria-label="Mes anterior"><svg aria-hidden="true"><use href="#i-left"/></svg></button>
+        <h1 id="monthLabel" aria-live="polite">Mes</h1>
+        <button class="icon-btn" id="nextMonth" type="button" aria-label="Mes siguiente"><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+      </div>
+      <button class="icon-btn settings-btn" id="openSettings" type="button" aria-label="Ajustes, presupuestos y copia de seguridad"><svg aria-hidden="true"><use href="#i-gear"/></svg><span class="badge" id="backupBadge" hidden></span></button>
+    </div>
+    <p class="figure-label" id="figureLabel">Queda este mes</p>
+    <p class="figure" id="figure">$0.00</p>
+    <p class="figure-sub" id="figureSub"></p>
+    <div class="balance-row">
+      <p class="balance" id="balance"><span class="balance-label">Saldo</span> <strong id="balanceValue">$0.00</strong> <span class="balance-note" id="balanceNote"></span></p>
+      <button class="btn-funds" id="addFunds" type="button"><svg aria-hidden="true"><use href="#i-plus"/></svg>Agregar fondos</button>
+    </div>
+    <button class="rate-chip" id="rateChip" type="button"></button>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Secciones">
+    <button class="tab" role="tab" type="button" id="tab-everyday" data-tab="everyday" aria-controls="panel">Diario</button>
+    <button class="tab" role="tab" type="button" id="tab-home" data-tab="home" aria-controls="panel">Hogar</button>
+    <button class="tab" role="tab" type="button" id="tab-vacation" data-tab="vacation" aria-controls="panel">Vacaciones</button>
+    <button class="tab" role="tab" type="button" id="tab-history" data-tab="history" aria-controls="panel">Historial</button>
+  </nav>
+
+  <main id="panel" class="panel" role="tabpanel" tabindex="-1"></main>
+
+  <div class="add-bar">
+    <button class="btn btn-primary btn-add" id="addExpense" type="button"><svg aria-hidden="true"><use href="#i-plus"/></svg>Agregar gasto</button>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <dialog class="sheet" id="expenseDialog" aria-labelledby="expenseTitle">
+    <form id="expenseForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="expenseTitle">Agregar gasto</h2>
+        <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="seg" role="group" aria-label="Sección">
+        <button type="button" class="seg-btn" data-ledger="everyday">Diario</button>
+        <button type="button" class="seg-btn" data-ledger="home">Hogar</button>
+        <button type="button" class="seg-btn" data-ledger="vacation">Vacaciones</button>
+      </div>
+      <label class="field-label" for="amount">Monto</label>
+      <div class="amount-row">
+        <input class="input input-amount" id="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-describedby="amountHint amountError">
+        <div class="seg seg-cur" role="group" aria-label="Moneda">
+          <button type="button" class="seg-btn" data-cur="USD">USD</button>
+          <button type="button" class="seg-btn" data-cur="VES">Bs</button>
+        </div>
+      </div>
+      <p class="hint" id="amountHint"></p>
+      <p class="error" id="amountError" hidden></p>
+      <fieldset class="cats">
+        <legend class="field-label">Categoría</legend>
+        <div class="chips" id="catChips"></div>
+        <p class="error" id="catError" hidden></p>
+      </fieldset>
+      <details class="more" id="moreFields">
+      <summary class="more-summary"><span id="moreSummary">Hoy · Agrega una nota</span><svg aria-hidden="true"><use href="#i-right"/></svg></summary>
+      <label class="field-label" for="note">Nota</label>
+      <input class="input" id="note" maxlength="120" autocomplete="off" placeholder="¿Qué fue?">
+      <div class="grid2">
+        <div>
+          <label class="field-label" for="date">Fecha</label>
+          <input class="input" id="date" type="date">
+        </div>
+        <div id="providerWrap">
+          <label class="field-label" for="provider">Proveedor</label>
+          <input class="input" id="provider" maxlength="60" autocomplete="off" placeholder="¿Quién hizo el trabajo?">
+        </div>
+      </div>
+      </details>
+      <p class="error" id="dateError" hidden></p>
+      <button class="btn btn-primary btn-block" type="submit">Guardar gasto</button>
+      <div class="danger-zone" id="deleteZone" hidden>
+        <button class="btn btn-danger" id="deleteExpense" type="button"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>Eliminar gasto</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="sheet sheet-small" id="fundsDialog" aria-labelledby="fundsTitle">
+    <form id="fundsForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="fundsTitle">Agregar fondos</h2>
+        <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <label class="field-label" for="fundsAmount">Monto que se suma a tu saldo</label>
+      <div class="amount-row">
+        <input class="input input-amount" id="fundsAmount" inputmode="decimal" autocomplete="off" placeholder="300.00" aria-describedby="fundsHint fundsError">
+        <div class="seg seg-cur" role="group" aria-label="Moneda">
+          <button type="button" class="seg-btn" data-fcur="USD">USD</button>
+          <button type="button" class="seg-btn" data-fcur="VES">Bs</button>
+        </div>
+      </div>
+      <p class="hint" id="fundsHint"></p>
+      <p class="error" id="fundsError" hidden></p>
+      <label class="field-label" for="fundsNote">Nota</label>
+      <input class="input" id="fundsNote" maxlength="120" autocomplete="off" placeholder="Fondos iniciales, sueldo, transferencia…">
+      <label class="field-label" for="fundsDate">Fecha</label>
+      <input class="input" id="fundsDate" type="date">
+      <p class="error" id="fundsDateError" hidden></p>
+      <button class="btn btn-primary btn-block" type="submit">Guardar fondos</button>
+      <div class="danger-zone" id="fundsDeleteZone" hidden>
+        <button class="btn btn-danger" id="deleteFunds" type="button"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>Eliminar este registro</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="sheet sheet-small" id="rateDialog" aria-labelledby="rateTitle">
+    <form id="rateForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="rateTitle">Tasa de cambio</h2>
+        <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <label class="field-label" for="rateInput">Bolívares por 1 dólar</label>
+      <input class="input input-amount" id="rateInput" inputmode="decimal" autocomplete="off" placeholder="52.40" aria-describedby="rateHint rateError">
+      <p class="hint" id="rateHint">Los gastos nuevos en Bs usan esta tasa. Los gastos guardados conservan la tasa con la que se registraron.</p>
+      <p class="error" id="rateError" hidden></p>
+      <button class="btn btn-primary btn-block" type="submit">Guardar tasa</button>
+    </form>
+  </dialog>
+
+  <dialog class="sheet" id="settingsDialog" aria-labelledby="settingsTitle">
+    <div class="sheet-head">
+      <h2 id="settingsTitle">Presupuestos y copia de seguridad</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div id="settingsBody"></div>
+  </dialog>
+
+  <noscript><p class="noscript">Waterline necesita JavaScript activado para funcionar.</p></noscript>
+</body>
+</html>
