@@ -343,3 +343,6 @@ td.is-none { color: #66756D; }
 .list-body > .btn { margin: 18px 0 8px; }
 .item-line { margin: 4px 0 10px; padding: 10px 12px; background: #EEF3F0; border-radius: 10px; font-size: 14px; line-height: 1.4; }
 .list-cat-sum .i-diff { display: block; }
+.list-search { position: sticky; top: 61px; z-index: 1; margin: 0 -20px; padding: 10px 20px; background: var(--ground); border-bottom: 1px solid var(--line-2); }
+.list-search svg { left: 32px; }
+#listDialog { min-height: 85dvh; }

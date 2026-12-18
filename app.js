@@ -717,13 +717,29 @@
     if (!d.open) d.showModal();
   }
 
+  /** Lower case without accents, so "lacteos" finds "Lácteos". */
+  const fold = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
   function renderList() {
     const st = listStats();
     const body = $('#listBody');
     const scroll = body.scrollTop;
-    const parts = [el('p', { class: 'lc-proj', text: projectionText(st) })];
+    const query = fold($('#listSearch').value.trim());
+    const terms = query.split(/\s+/).filter(Boolean);
+    // Every typed word must start a word of the product or its category: "pollo" finds chicken, not "Repollo".
+    const matches = (r) => {
+      if (!terms.length) return true;
+      const c = catById(r.i.categoryId);
+      const words = fold(`${r.i.name} ${c ? c.name : ''}`).split(/[^a-z0-9]+/);
+      return terms.every((t) => words.some((w) => w.startsWith(t)));
+    };
+    const shown = st.rows.filter(matches);
+    const parts = query ? [] : [el('p', { class: 'lc-proj', text: projectionText(st) })];
+    if (query && !shown.length) {
+      parts.push(el('div', { class: 'empty' }, el('strong', { text: 'Ningún producto coincide.' }), 'Prueba con otra palabra, por ejemplo una parte del nombre.'));
+    }
     const groups = new Map();
-    for (const r of st.rows) {
+    for (const r of shown) {
       if (!groups.has(r.i.categoryId)) groups.set(r.i.categoryId, []);
       groups.get(r.i.categoryId).push(r);
     }
@@ -760,7 +776,7 @@
       }
       parts.push(wrap);
     }
-    parts.push(el('button', { type: 'button', class: 'btn btn-secondary btn-block', text: 'Exportar la lista con lo pagado (CSV)', onclick: exportListCSV }));
+    if (!query) parts.push(el('button', { type: 'button', class: 'btn btn-secondary btn-block', text: 'Exportar la lista con lo pagado (CSV)', onclick: exportListCSV }));
     body.replaceChildren(...parts);
     body.scrollTop = scroll;
   }
@@ -1009,7 +1025,7 @@
     ui.month = monthOf(record.date);
     render();
     const cat = catById(record.categoryId);
-    if (form.fromList) openList(); // back to the list to keep checking products off
+    if (form.fromList) { $('#listSearch').value = ''; openList(); } // back to the full list for the next product
     if (saved) toast(`${form.editing ? 'Actualizado' : 'Guardado'}: ${fmtAmount(record.amount, record.currency)} en ${cat.name}`);
     if (saved && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   }
@@ -1622,6 +1638,7 @@
     });
     $('#fundsDate').addEventListener('input', () => { $('#fundsDateError').hidden = true; $('#fundsDate').removeAttribute('aria-invalid'); });
     $('#deleteFunds').addEventListener('click', deleteFunds);
+    $('#listSearch').addEventListener('input', () => { renderList(); $('#listBody').scrollTop = 0; });
 
     document.querySelectorAll('dialog').forEach((d) => {
       d.addEventListener('close', () => {
