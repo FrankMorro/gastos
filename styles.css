@@ -305,3 +305,41 @@ td.is-none { color: #66756D; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
+
+/* Shopping list: paid against budget. Red = paid more than budgeted, green = paid less. */
+.list-card { margin: 14px 16px 0; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.list-card h2 { font-size: 17px; }
+.list-card.is-empty p { margin: 6px 0 12px; color: var(--ink-2); font-size: 14px; }
+.lc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.lc-count { font-size: 13px; color: var(--ink-2); }
+.lc-figs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 8px; }
+.lc-fig { min-width: 0; }
+.lc-label { display: block; font-size: 12px; color: var(--ink-2); }
+.lc-value { display: block; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.lc-proj { margin: 0 0 12px; font-size: 14px; line-height: 1.45; }
+.is-over.lc-value, .i-diff.is-over { color: var(--red-ink); }
+.is-under.lc-value, .i-diff.is-under { color: var(--shell); }
+.list-body { padding-top: 10px; }
+.list-cat { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 16px 0 6px; border-bottom: 1px solid var(--line); }
+.list-cat h3 { display: flex; align-items: center; gap: 8px; font-size: 16px; }
+.list-cat-sum { font-size: 13px; color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
+.item-row {
+  display: grid; grid-template-columns: 24px 1fr auto; gap: 10px; align-items: center;
+  width: 100%; min-height: 56px; padding: 8px 0; border: 0; border-bottom: 1px solid var(--line-2);
+  background: none; text-align: left; color: inherit; font: inherit;
+}
+.i-check { width: 22px; height: 22px; border: 2px solid var(--line); border-radius: 6px; display: grid; place-items: center; }
+.i-check svg { width: 16px; height: 16px; }
+.item-row.is-bought .i-check { background: var(--shell); border-color: var(--shell); color: var(--shell-ink); }
+.item-row.is-bought.is-over .i-check { background: var(--red); border-color: var(--red); }
+.i-main { min-width: 0; }
+.i-name { display: block; font-size: 15px; font-weight: 500; }
+.i-qty { display: block; font-size: 13px; color: var(--ink-2); }
+.i-amt { text-align: right; font-variant-numeric: tabular-nums; }
+.i-paid, .i-budget { display: block; font-weight: 600; font-size: 15px; }
+.i-budget { color: var(--ink-2); font-weight: 500; }
+.i-diff, .i-state { display: block; font-size: 13px; font-weight: 600; }
+.i-state { color: var(--ink-2); font-weight: 400; }
+.list-body > .btn { margin: 18px 0 8px; }
+.item-line { margin: 4px 0 10px; padding: 10px 12px; background: #EEF3F0; border-radius: 10px; font-size: 14px; line-height: 1.4; }
+.list-cat-sum .i-diff { display: block; }

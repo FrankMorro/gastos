@@ -46,6 +46,7 @@
     const categories = mergeList(base.categories, local.categories, remote.categories);
     const expenses = mergeList(base.expenses, local.expenses, remote.expenses);
     const funds = mergeList(base.funds, local.funds, remote.funds);
+    const items = mergeList(base.items, local.items, remote.items);
     // An expense must keep its category: bring back one that the other device deleted.
     const known = new Set(categories.map((c) => c.id));
     const anywhere = new Map([...byId(base.categories), ...byId(remote.categories), ...byId(local.categories)]);
@@ -55,9 +56,21 @@
         known.add(e.categoryId);
       }
     }
+    // The same for a list product that a payment still points to.
+    const knownItems = new Set(items.map((i) => i.id));
+    const anyItem = new Map([...byId(base.items), ...byId(remote.items), ...byId(local.items)]);
+    for (const e of expenses) {
+      if (e.itemId && !knownItems.has(e.itemId) && anyItem.has(e.itemId)) {
+        items.push(anyItem.get(e.itemId));
+        knownItems.add(e.itemId);
+      }
+    }
     const rate = canon(local.rate) !== canon(base.rate) ? local.rate : remote.rate;
     const exports = [local.lastExportAt, remote.lastExportAt].filter(Boolean).sort();
-    return { version: local.version || 3, rate, lastExportAt: exports.pop() || null, categories, expenses, funds };
+    const merged = { version: local.version || 3, rate, lastExportAt: exports.pop() || null, categories, expenses, funds };
+    // Copies saved before the shopping list existed have no items: add the field only when one side has it.
+    if (base.items || local.items || remote.items) merged.items = items;
+    return merged;
   }
 
   const nameKey = (c) => `${c.ledger}|${c.name.trim().toLowerCase()}`;
@@ -79,8 +92,10 @@
       if (target) renamed.set(c.id, target);
       else categories.push(c);
     }
-    const expenses = local.expenses.map((e) => (renamed.has(e.categoryId) ? { ...e, categoryId: renamed.get(e.categoryId) } : e));
-    return merge3(emptyState(), { ...local, categories, expenses }, remote);
+    const remap = (x) => (renamed.has(x.categoryId) ? { ...x, categoryId: renamed.get(x.categoryId) } : x);
+    const expenses = local.expenses.map(remap);
+    const items = (local.items || []).map(remap);
+    return merge3(emptyState(), { ...local, categories, expenses, items }, remote);
   }
 
   root.WaterlineSync = { merge3, firstSync, sameState, canon };

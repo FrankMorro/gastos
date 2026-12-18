@@ -25,6 +25,7 @@
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></g></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></g></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </svg>
 
@@ -73,6 +74,7 @@
         <button type="button" class="seg-btn" data-ledger="home">Hogar</button>
         <button type="button" class="seg-btn" data-ledger="vacation">Vacaciones</button>
       </div>
+      <p class="item-line" id="itemLine" hidden></p>
       <label class="field-label" for="amount">Monto</label>
       <div class="amount-row">
         <input class="input input-amount" id="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-describedby="amountHint amountError">
@@ -151,6 +153,14 @@
       <p class="error" id="rateError" hidden></p>
       <button class="btn btn-primary btn-block" type="submit">Guardar tasa</button>
     </form>
+  </dialog>
+
+  <dialog class="sheet" id="listDialog" aria-labelledby="listTitle">
+    <div class="sheet-head">
+      <h2 id="listTitle">Lista de compras</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="list-body" id="listBody"></div>
   </dialog>
 
   <dialog class="sheet" id="settingsDialog" aria-labelledby="settingsTitle">
