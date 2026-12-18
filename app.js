@@ -1373,7 +1373,12 @@
 
     const budgets = el('section', { class: 'set-section', 'aria-labelledby': 'setBudgets' },
       el('h3', { id: 'setBudgets', text: 'Presupuestos (USD)' }),
-      el('p', { text: 'Diario y Hogar vuelven a este monto el día 1 de cada mes. Vacaciones es un solo presupuesto para todo el viaje.' }));
+      el('p', { text: 'Cada monto se guarda solo al salir de su casilla. Diario y Hogar vuelven a este monto el día 1 de cada mes. Vacaciones es un solo presupuesto para todo el viaje.' }));
+    // Each row saves on its own: the button at the end of a long list was easy to miss.
+    budgets.addEventListener('change', (ev) => {
+      const row = ev.target.closest('.cat-row');
+      if (row) saveCategoryRow(row);
+    });
     const errorP = el('p', { class: 'error', hidden: true, id: 'budgetError' });
     for (const ledger of LEDGERS) {
       budgets.append(el('p', { class: 'ledger-title', text: isTrip(ledger) ? `${LEDGER_NAMES[ledger]} (todo el viaje)` : `${LEDGER_NAMES[ledger]} (por mes)` }));
@@ -1517,6 +1522,34 @@
         el('button', { type: 'button', class: 'btn btn-primary', id: 'syncConnect', text: 'Conectar', onclick: () => connectSync(input, errorP) })),
       errorP);
     return section;
+  }
+
+  /** Saves one category's name and budget when its field is left. Invalid input is marked and not saved. */
+  function saveCategoryRow(row) {
+    const c = catById(row.dataset.id);
+    if (!c) return;
+    const nameInput = row.querySelector('.name');
+    const budgetInput = row.querySelector('.budget');
+    const name = cleanText(nameInput.value, 40);
+    const budget = parseNumber(budgetInput.value.trim() === '' ? '0' : budgetInput.value);
+    nameInput.removeAttribute('aria-invalid');
+    budgetInput.removeAttribute('aria-invalid');
+    if (!name) {
+      nameInput.setAttribute('aria-invalid', 'true');
+      toast('Cada categoría necesita un nombre.');
+      return;
+    }
+    if (!(budget >= 0 && budget <= 1e9)) {
+      budgetInput.setAttribute('aria-invalid', 'true');
+      toast(`El presupuesto de ${name} debe ser un número, por ejemplo 150.`);
+      return;
+    }
+    if (c.name === name && c.budget === round2(budget)) return;
+    c.name = name;
+    c.budget = round2(budget);
+    persist();
+    render();
+    toast(`Guardado: ${name}, ${fmtUSD(c.budget)}`);
   }
 
   function saveBudgets() {
