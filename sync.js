@@ -38,7 +38,7 @@
     return out;
   }
 
-  const emptyState = () => ({ version: 2, rate: { bsPerUsd: null, updatedAt: null }, lastExportAt: null, categories: [], expenses: [], funds: [] });
+  const emptyState = () => ({ version: 3, rate: { bsPerUsd: null, updatedAt: null }, lastExportAt: null, categories: [], expenses: [], funds: [] });
 
   /** Three-way merge of the whole state. */
   function merge3(base, local, remote) {
@@ -57,7 +57,7 @@
     }
     const rate = canon(local.rate) !== canon(base.rate) ? local.rate : remote.rate;
     const exports = [local.lastExportAt, remote.lastExportAt].filter(Boolean).sort();
-    return { version: 2, rate, lastExportAt: exports.pop() || null, categories, expenses, funds };
+    return { version: local.version || 3, rate, lastExportAt: exports.pop() || null, categories, expenses, funds };
   }
 
   const nameKey = (c) => `${c.ledger}|${c.name.trim().toLowerCase()}`;

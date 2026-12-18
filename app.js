@@ -40,6 +40,14 @@
     ['vacation', 'Panadería', '#5E6B9E', 0],
     ['vacation', 'Bebidas', '#3D7F8C', 0],
   ];
+  // Trip costs beyond the food plan, added in version 3. Budgets start at 0 for the same reason.
+  const TRIP_EXTRAS = [
+    ['vacation', 'Comidas en la calle', '#5B6A62', 0],
+    ['vacation', 'Transporte', '#2F6FB0', 0],
+    ['vacation', 'Combustible', '#8A6D1F', 0],
+    ['vacation', 'Alojamiento', '#7A4FA0', 0],
+    ['vacation', 'Paseos', '#2E7D5B', 0],
+  ];
 
   const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
   const COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
@@ -144,10 +152,10 @@
 
   function defaultState() {
     return {
-      version: 2,
+      version: 3,
       rate: { bsPerUsd: null, updatedAt: null },
       lastExportAt: null,
-      categories: seedCategories([...DEFAULT_CATEGORIES, ...VACATION_CATEGORIES]),
+      categories: seedCategories([...DEFAULT_CATEGORIES, ...VACATION_CATEGORIES, ...TRIP_EXTRAS]),
       expenses: [],
       funds: [],
     };
@@ -159,8 +167,8 @@
 
   /** Validates untrusted data (storage or an imported file). Never trusts shape or types. */
   function sanitizeState(raw) {
-    if (!raw || typeof raw !== 'object' || (raw.version !== 1 && raw.version !== 2)) return null;
-    const out = { version: 2, rate: { bsPerUsd: null, updatedAt: null }, lastExportAt: null, categories: [], expenses: [], funds: [] };
+    if (!raw || typeof raw !== 'object' || ![1, 2, 3].includes(raw.version)) return null;
+    const out = { version: 3, rate: { bsPerUsd: null, updatedAt: null }, lastExportAt: null, categories: [], expenses: [], funds: [] };
     let dropped = 0;
     if (raw.rate && typeof raw.rate === 'object') {
       if (isNum(raw.rate.bsPerUsd, 0.0001, 1e9)) out.rate.bsPerUsd = raw.rate.bsPerUsd;
@@ -179,9 +187,14 @@
       out.categories.push({ id: c.id, ledger: c.ledger, name, color: c.color, budget: round2(c.budget) });
     }
     if (!out.categories.length) return null;
-    // Version 1 had no vacation ledger: add the trip plan once. From version 2 on, a deleted category stays deleted.
+    // Version 1 had no vacation ledger: add the trip plan once. After each migration, a deleted category stays deleted.
     if (raw.version === 1 && !out.categories.some((c) => c.ledger === 'vacation')) {
       out.categories.push(...seedCategories(VACATION_CATEGORIES));
+    }
+    // Before version 3 there were no trip categories beyond food: add the missing ones once.
+    if (raw.version < 3) {
+      const have = new Set(out.categories.map((c) => `${c.ledger}|${c.name.toLowerCase()}`));
+      out.categories.push(...seedCategories(TRIP_EXTRAS.filter(([ledger, name]) => !have.has(`${ledger}|${name.toLowerCase()}`))));
     }
 
     const ledgerOf = new Map(out.categories.map((c) => [c.id, c.ledger]));
