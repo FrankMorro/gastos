@@ -1015,10 +1015,15 @@
   }
 
   /* ---------- Report image ---------- */
-  // A picture of one section to send by WhatsApp or keep: drawn on the device, read-only, never uploaded.
+  // Pictures of one section to send by WhatsApp or keep: drawn on the device, read-only, never uploaded.
+  // Each picture is one phone screen (9:16) with text at the app's own sizes, so nothing needs zooming.
 
-  const REPORT_W = 1080;
-  const REPORT_PAD = 64;
+  const REPORT_W = 400;       // logical width, about a phone's width in CSS pixels
+  const REPORT_H = 711;       // 9:16
+  const REPORT_SCALE = 2.7;   // 1080 x 1920 pixels
+  const REPORT_P = 20;
+  const REPORT_FOOT = 34;     // footer on every page
+  const REPORT_CONT = 40;     // header strip on the pages after the first
   const REPORT_MAX_ROWS = 80;
   const RC = { shell: '#1F4B3A', shellInk: '#F2F4F1', shellInk2: '#C3D8CC', gold: '#F5CD6B', ink: '#17211C', ink2: '#4A5A52', line: '#E4E9E5', paper: '#FFFFFF', ground: '#F2F4F1', red: '#A32615', green: '#1F4B3A', water: '#7A4E24' };
   const font = (size, weight = 400) => `${weight} ${size}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
@@ -1053,17 +1058,22 @@
     return {
       ledger, trip, expenses, cats, budget, spent,
       period: trip ? 'Todo el viaje' : monthLabel(ui.month),
+      generated: new Date().toLocaleDateString('es-VE', { day: 'numeric', month: 'long', year: 'numeric' }),
       list: trip && state.items.length ? listStats() : null,
     };
   }
 
-  /** Draws the report; with ctx null it only measures and returns the height. */
+  /**
+   * Lays the whole report out as one long column in logical units. With ctx null it only measures.
+   * Returns the height and the places where a page may end (between rows, never inside one).
+   */
   function drawReport(ctx, m, measure) {
     const W = REPORT_W;
-    const P = REPORT_PAD;
+    const P = REPORT_P;
     const inner = W - 2 * P;
     const c = ctx || measure;
     const draw = Boolean(ctx);
+    const breaks = [];
     let y = 0;
     const text = (t, x, yy, size, weight, color, align = 'left') => {
       if (!draw) return;
@@ -1073,153 +1083,224 @@
       ctx.fillText(t, x, yy);
     };
     const rect = (x, yy, w, h, color) => { if (draw) { ctx.fillStyle = color; ctx.fillRect(x, yy, w, h); } };
+    const fit = (t, size, weight, width) => { c.font = font(size, weight); return fitText(c, t, width); };
+    const widthOf = (t, size, weight) => { c.font = font(size, weight); return c.measureText(t).width; };
 
     // Header band
-    rect(0, 0, W, 300, RC.shell);
-    text('INFORME DE GASTOS', P, 92, 28, 700, RC.gold);
-    text(`${LEDGER_NAMES[m.ledger]} · ${m.period}`, P, 160, 56, 700, RC.shellInk);
-    text(`Generado el ${new Date().toLocaleDateString('es-VE', { day: 'numeric', month: 'long', year: 'numeric' })}`, P, 214, 28, 400, RC.shellInk2);
-    const left = m.budget - m.spent;
-    text(`Saldo disponible en la cuenta: ${fmtUSD(balanceUSD())}`, P, 262, 28, 600, RC.shellInk2);
-    y = 300;
+    rect(0, 0, W, 124, RC.shell);
+    text('INFORME DE GASTOS', P, 32, 12, 700, RC.gold);
+    text(fit(`${LEDGER_NAMES[m.ledger]} · ${m.period}`, 24, 700, inner), P, 64, 24, 700, RC.shellInk);
+    text(`Generado el ${m.generated}`, P, 88, 13, 400, RC.shellInk2);
+    text(fit(`Saldo disponible en la cuenta: ${fmtUSD(balanceUSD())}`, 13, 600, inner), P, 110, 13, 600, RC.shellInk2);
+    y = 124;
 
     // Totals
-    rect(0, y, W, 230, RC.paper);
+    const left = m.budget - m.spent;
     const col = inner / 3;
     const fig = (label, value, i, color) => {
-      text(label, P + col * i, y + 70, 28, 400, RC.ink2);
-      text(value, P + col * i, y + 130, 48, 700, color);
+      text(label, P + col * i, y + 30, 13, 400, RC.ink2);
+      text(fit(value, 20, 700, col - 6), P + col * i, y + 56, 20, 700, color);
     };
     fig('Presupuesto', fmtUSD(m.budget), 0, RC.ink);
     fig('Gastado', fmtUSD(m.spent), 1, RC.ink);
     fig(left >= 0 ? 'Queda' : 'Excedido', fmtUSD(Math.abs(left)), 2, left >= 0 ? RC.green : RC.red);
-    text(`${m.expenses.length} gasto${m.expenses.length === 1 ? '' : 's'} registrado${m.expenses.length === 1 ? '' : 's'}`, P, y + 190, 28, 400, RC.ink2);
-    y += 230;
+    const n = m.expenses.length;
+    text(`${n} gasto${n === 1 ? '' : 's'} registrado${n === 1 ? '' : 's'}`, P, y + 82, 13, 400, RC.ink2);
+    y += 98;
+    breaks.push(y);
 
-    // Categories
-    y += 40;
-    text('Por categoría', P, y + 40, 36, 700, RC.ink);
-    y += 70;
-    text('Categoría', P, y + 30, 24, 600, RC.ink2);
-    text('Presupuesto', P + inner * 0.62, y + 30, 24, 600, RC.ink2, 'right');
-    text('Gastado', P + inner * 0.81, y + 30, 24, 600, RC.ink2, 'right');
-    text('Queda', P + inner, y + 30, 24, 600, RC.ink2, 'right');
-    y += 50;
-    if (!m.cats.length) { text('Sin presupuestos ni gastos todavía.', P, y + 40, 28, 400, RC.ink2); y += 70; }
+    // Categories: name and what is left, then spent of budget, then a bar of the share used
+    y += 12;
+    text('Por categoría', P, y + 22, 18, 700, RC.ink);
+    y += 36;
+    if (!m.cats.length) { text('Sin presupuestos ni gastos todavía.', P, y + 22, 15, 400, RC.ink2); y += 36; breaks.push(y); }
     for (const { c: cat, spent } of m.cats) {
-      rect(P, y, inner, 2, RC.line);
-      if (draw) { ctx.fillStyle = cat.color; ctx.beginPath(); ctx.arc(P + 10, y + 42, 10, 0, Math.PI * 2); ctx.fill(); ctx.font = font(30, 500); }
-      c.font = font(30, 500);
-      text(fitText(c, cat.name, inner * 0.42), P + 32, y + 52, 30, 500, RC.ink);
+      rect(P, y, inner, 1, RC.line);
+      if (draw) { ctx.fillStyle = cat.color; ctx.beginPath(); ctx.arc(P + 5, y + 21, 5, 0, Math.PI * 2); ctx.fill(); }
       const rest = cat.budget - spent;
-      text(cat.budget > 0 ? fmtUSD(cat.budget) : '—', P + inner * 0.62, y + 52, 30, 400, RC.ink2, 'right');
-      text(fmtUSD(spent), P + inner * 0.81, y + 52, 30, 600, RC.ink, 'right');
-      text(cat.budget > 0 ? (rest >= 0 ? fmtUSD(rest) : `−${fmtUSD(-rest)}`) : '—', P + inner, y + 52, 30, 600, rest < -0.004 ? RC.red : RC.ink, 'right');
-      // Used share of the budget, in the gauge's tannin brown (red when over).
-      if (cat.budget > 0) {
-        rect(P + 32, y + 70, inner - 32, 8, RC.line);
-        rect(P + 32, y + 70, (inner - 32) * Math.min(1, spent / cat.budget), 8, spent > cat.budget + 0.004 ? RC.red : RC.water);
+      const has = cat.budget > 0;
+      const over = has && rest < -0.004;
+      const right = has ? (over ? `−${fmtUSD(-rest)}` : fmtUSD(rest)) : fmtUSD(spent);
+      const rw = widthOf(right, 17, 700);
+      text(fit(cat.name, 17, 600, inner - 16 - rw - 12), P + 16, y + 27, 17, 600, RC.ink);
+      text(right, P + inner, y + 27, 17, 700, over ? RC.red : RC.ink, 'right');
+      text(has ? `Gastado ${fmtUSD(spent)} de ${fmtUSD(cat.budget)}` : 'Sin presupuesto', P + 16, y + 48, 14, 400, RC.ink2);
+      text(has ? (over ? 'excedido' : 'queda') : 'gastado', P + inner, y + 48, 13, 400, RC.ink2, 'right');
+      if (has) {
+        rect(P + 16, y + 58, inner - 16, 5, RC.line);
+        rect(P + 16, y + 58, (inner - 16) * Math.min(1, spent / cat.budget), 5, over ? RC.red : RC.water);
       }
-      y += 96;
+      y += 74;
+      breaks.push(y);
     }
 
     // Shopping list (trip only)
     if (m.list) {
       const st = m.list;
-      y += 30;
-      c.font = font(28, 400);
-      const proj = wrapText(c, projectionText(st), inner - 48);
-      const boxH = 190 + proj.length * 40;
+      y += 14;
+      c.font = font(15, 400);
+      const proj = wrapText(c, projectionText(st), inner - 28);
+      const boxH = 118 + proj.length * 21;
       rect(P, y, inner, boxH, RC.ground);
-      text('Lista de compras', P + 24, y + 56, 36, 700, RC.ink);
-      text(`${st.completeCount} de ${st.rows.length} comprados${st.partialCount ? ` · ${st.partialCount} en partes` : ''}`, P + inner - 24, y + 56, 26, 400, RC.ink2, 'right');
+      text('Lista de compras', P + 14, y + 30, 18, 700, RC.ink);
+      text(`${st.completeCount} de ${st.rows.length} comprados${st.partialCount ? ` · ${st.partialCount} en partes` : ''}`, P + 14, y + 52, 13, 400, RC.ink2);
       const diff = st.paid - st.compare;
-      const lcol = (inner - 48) / 3;
+      const lcol = (inner - 28) / 3;
       const lfig = (label, value, i, color) => {
-        text(label, P + 24 + lcol * i, y + 104, 24, 400, RC.ink2);
-        text(value, P + 24 + lcol * i, y + 144, 36, 700, color);
+        text(label, P + 14 + lcol * i, y + 78, 12, 400, RC.ink2);
+        text(fit(value, 18, 700, lcol - 6), P + 14 + lcol * i, y + 100, 18, 700, color);
       };
       lfig('Presupuesto', fmtUSD(st.budget), 0, RC.ink);
       lfig('Pagado', fmtUSD(st.paid), 1, RC.ink);
       lfig('Diferencia', st.startedCount ? fmtDiff(diff) : '—', 2, diff > 0.004 ? RC.red : diff < -0.004 ? RC.green : RC.ink);
-      proj.forEach((line, i) => text(line, P + 24, y + 196 + i * 40, 28, 400, RC.ink));
+      proj.forEach((line, i) => text(line, P + 14, y + 126 + i * 21, 15, 400, RC.ink));
       y += boxH;
+      breaks.push(y);
     }
 
     // Expenses
-    y += 50;
-    text(m.trip ? 'Gastos del viaje' : 'Gastos del mes', P, y + 40, 36, 700, RC.ink);
-    y += 70;
-    if (!m.expenses.length) { text('Aún no hay gastos registrados.', P, y + 40, 28, 400, RC.ink2); y += 70; }
+    y += 16;
+    text(m.trip ? 'Gastos del viaje' : 'Gastos del mes', P, y + 22, 18, 700, RC.ink);
+    y += 36;
+    if (!n) { text('Aún no hay gastos registrados.', P, y + 22, 15, 400, RC.ink2); y += 36; breaks.push(y); }
     const shown = m.expenses.slice(-REPORT_MAX_ROWS);
-    if (shown.length < m.expenses.length) {
-      text(`Se muestran los últimos ${shown.length} de ${m.expenses.length} gastos.`, P, y + 30, 24, 400, RC.ink2);
-      y += 50;
-    }
+    if (shown.length < n) { text(`Se muestran los últimos ${shown.length} de ${n} gastos.`, P, y + 16, 13, 400, RC.ink2); y += 26; }
     for (const e of shown) {
       const cat = catById(e.categoryId);
-      rect(P, y, inner, 2, RC.line);
+      rect(P, y, inner, 1, RC.line);
+      const amount = fmtAmount(e.amount, e.currency);
+      const aw = widthOf(amount, 16, 700);
+      text(fit(e.note || (cat ? cat.name : 'Gasto'), 16, 600, inner - aw - 12), P, y + 25, 16, 600, RC.ink);
+      text(amount, P + inner, y + 25, 16, 700, RC.ink, 'right');
       const [Y, M, D] = e.date.split('-').map(Number);
-      text(new Date(Y, M - 1, D).toLocaleDateString('es-VE', { day: 'numeric', month: 'short' }), P, y + 48, 26, 400, RC.ink2);
-      c.font = font(30, 500);
-      text(fitText(c, e.note || (cat ? cat.name : 'Gasto'), inner * 0.52), P + 150, y + 48, 30, 500, RC.ink);
-      text(fitText(c, [e.note && cat ? cat.name : null, e.provider].filter(Boolean).join(' · '), inner * 0.52), P + 150, y + 84, 24, 400, RC.ink2);
-      text(fmtAmount(e.amount, e.currency), P + inner, y + 48, 30, 600, RC.ink, 'right');
-      if (e.currency === 'VES') text(`≈ ${fmtUSD(usdOf(e))}`, P + inner, y + 84, 24, 400, RC.ink2, 'right');
-      y += 104;
+      const date = new Date(Y, M - 1, D).toLocaleDateString('es-VE', { day: 'numeric', month: 'short' });
+      const meta = [date, e.note && cat ? cat.name : null, e.provider].filter(Boolean).join(' · ');
+      const usd = e.currency === 'VES' ? `≈ ${fmtUSD(usdOf(e))}` : '';
+      const uw = usd ? widthOf(usd, 13, 400) + 10 : 0;
+      text(fit(meta, 13, 400, inner - uw), P, y + 45, 13, 400, RC.ink2);
+      if (usd) text(usd, P + inner, y + 45, 13, 400, RC.ink2, 'right');
+      y += 58;
+      breaks.push(y);
     }
 
-    // Footer
-    y += 30;
-    rect(0, y, W, 90, RC.ground);
-    text('Waterline · montos en USD; los gastos en Bs se convierten con la tasa de cada día.', P, y + 54, 24, 400, RC.ink2);
-    return y + 90;
+    // Note
+    y += 8;
+    c.font = font(12, 400);
+    const note = wrapText(c, 'Montos en USD. Los gastos en bolívares se convierten con la tasa de cada día.', inner);
+    note.forEach((line, i) => text(line, P, y + 16 + i * 17, 12, 400, RC.ink2));
+    y += 22 + note.length * 17;
+    breaks.push(y);
+    return { height: y, breaks };
   }
 
-  const report = { blob: null, name: '', title: '' };
+  /** Cuts the long column into page slices that end between rows. */
+  function paginate(height, breaks) {
+    const pages = [];
+    let start = 0;
+    while (start < height - 0.5) {
+      const room = REPORT_H - REPORT_FOOT - (pages.length ? REPORT_CONT : 0);
+      const limit = start + room;
+      let end = height;
+      if (limit < height) {
+        const fits = breaks.filter((b) => b > start + 1 && b <= limit);
+        end = fits.length ? Math.max(...fits) : limit;
+      }
+      pages.push([start, end]);
+      start = end;
+    }
+    return pages;
+  }
+
+  function renderPage(m, slice, index, count, measure) {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(REPORT_W * REPORT_SCALE);
+    canvas.height = Math.round(REPORT_H * REPORT_SCALE);
+    const ctx = canvas.getContext('2d');
+    ctx.scale(REPORT_SCALE, REPORT_SCALE);
+    ctx.fillStyle = RC.paper;
+    ctx.fillRect(0, 0, REPORT_W, REPORT_H);
+    const top = index ? REPORT_CONT : 0;
+    if (index) {
+      ctx.fillStyle = RC.shell;
+      ctx.fillRect(0, 0, REPORT_W, REPORT_CONT);
+      ctx.font = font(14, 600);
+      ctx.fillStyle = RC.shellInk;
+      ctx.textAlign = 'left';
+      ctx.fillText(fitText(ctx, `${LEDGER_NAMES[m.ledger]} · ${m.period} (continuación)`, REPORT_W - 2 * REPORT_P), REPORT_P, 26);
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, top, REPORT_W, slice[1] - slice[0]);
+    ctx.clip();
+    ctx.translate(0, top - slice[0]);
+    drawReport(ctx, m, measure);
+    ctx.restore();
+    ctx.fillStyle = RC.ground;
+    ctx.fillRect(0, REPORT_H - REPORT_FOOT, REPORT_W, REPORT_FOOT);
+    ctx.font = font(12, 400);
+    ctx.fillStyle = RC.ink2;
+    ctx.textAlign = 'left';
+    ctx.fillText('Waterline · informe de gastos', REPORT_P, REPORT_H - 13);
+    ctx.textAlign = 'right';
+    ctx.fillText(`Página ${index + 1} de ${count}`, REPORT_W - REPORT_P, REPORT_H - 13);
+    return canvas;
+  }
+
+  const report = { files: [], title: '' };
 
   async function openReport(ledger) {
     const m = reportModel(ledger);
     const measure = document.createElement('canvas').getContext('2d');
-    const height = Math.ceil(drawReport(null, m, measure));
-    const canvas = document.createElement('canvas');
-    canvas.width = REPORT_W;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = RC.paper;
-    ctx.fillRect(0, 0, REPORT_W, height);
-    drawReport(ctx, m, measure);
+    const { height, breaks } = drawReport(null, m, measure);
+    const slices = paginate(height, breaks);
     const slug = fold(LEDGER_NAMES[ledger]).replace(/[^a-z0-9]+/g, '-');
-    report.name = `informe-${slug}-${m.trip ? 'viaje' : ui.month}-${todayISO()}.png`;
+    const base = `informe-${slug}-${m.trip ? 'viaje' : ui.month}-${todayISO()}`;
     report.title = `Informe de gastos: ${LEDGER_NAMES[ledger]}, ${m.period}`;
-    report.blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    const img = $('#reportImage');
-    img.src = canvas.toDataURL('image/png');
-    img.alt = `${report.title}. Presupuesto ${fmtUSD(m.budget)}, gastado ${fmtUSD(m.spent)}.`;
-    const can = Boolean(navigator.canShare && navigator.share && navigator.canShare({ files: [new File([report.blob], report.name, { type: 'image/png' })] }));
+    report.files = [];
+    const imgs = [];
+    for (let i = 0; i < slices.length; i++) {
+      const canvas = renderPage(m, slices[i], i, slices.length, measure);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      const name = slices.length > 1 ? `${base}-${i + 1}.png` : `${base}.png`;
+      report.files.push(new File([blob], name, { type: 'image/png' }));
+      imgs.push(el('img', {
+        class: 'report-img',
+        src: canvas.toDataURL('image/png'),
+        alt: i === 0
+          ? `${report.title}. Presupuesto ${fmtUSD(m.budget)}, gastado ${fmtUSD(m.spent)}. Página 1 de ${slices.length}.`
+          : `${report.title}. Página ${i + 1} de ${slices.length}.`,
+      }));
+    }
+    $('#reportPages').replaceChildren(...imgs);
+    $('#reportHint').textContent = slices.length > 1
+      ? `Son ${slices.length} imágenes del tamaño de la pantalla. No cambian ningún dato y no salen de tu celular hasta que las compartas.`
+      : 'Una imagen del tamaño de la pantalla. No cambia ningún dato y no sale de tu celular hasta que la compartas.';
+    const can = Boolean(navigator.canShare && navigator.share && navigator.canShare({ files: report.files }));
     $('#reportShare').hidden = !can;
+    $('#reportSave').textContent = slices.length > 1 ? 'Guardar imágenes' : 'Guardar imagen';
     $('#reportDialog').showModal();
   }
 
   async function shareReport() {
-    if (!report.blob) return;
-    const file = new File([report.blob], report.name, { type: 'image/png' });
+    if (!report.files.length) return;
     try {
-      await navigator.share({ files: [file], title: report.title });
+      await navigator.share({ files: report.files, title: report.title });
     } catch (err) {
-      if (err && err.name !== 'AbortError') toast('No se pudo compartir. Usa “Guardar imagen”.');
+      if (err && err.name !== 'AbortError') toast('No se pudo compartir. Usa “Guardar”.');
     }
   }
 
-  function saveReport() {
-    if (!report.blob) return;
-    const url = URL.createObjectURL(report.blob);
-    const a = el('a', { href: url, download: report.name });
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast('Imagen guardada en Descargas');
+  async function saveReport() {
+    for (const file of report.files) {
+      const url = URL.createObjectURL(file);
+      const a = el('a', { href: url, download: file.name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    toast(report.files.length > 1 ? 'Imágenes guardadas en Descargas' : 'Imagen guardada en Descargas');
   }
 
   /* ---------- Expense sheet ---------- */
