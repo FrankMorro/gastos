@@ -747,6 +747,8 @@
     }
     if (pending.length) requestAnimationFrame(() => requestAnimationFrame(() => pending.forEach((f) => f())));
     frag.append(gauges);
+    frag.append(el('div', { class: 'report-row' },
+      el('button', { type: 'button', class: 'btn btn-secondary', id: 'shareReport', onclick: () => openReport(ledger) }, icon('share'), 'Compartir informe')));
     if (trip) frag.append(listCard());
 
     const filtered = ui.filterCat ? monthExp.filter((e) => e.categoryId === ui.filterCat) : monthExp;
@@ -1010,6 +1012,214 @@
       const c = catById(e.categoryId);
       return [e.note, e.provider, c && c.name, LEDGER_NAMES[e.ledger]].some((s) => s && s.toLowerCase().includes(q));
     });
+  }
+
+  /* ---------- Report image ---------- */
+  // A picture of one section to send by WhatsApp or keep: drawn on the device, read-only, never uploaded.
+
+  const REPORT_W = 1080;
+  const REPORT_PAD = 64;
+  const REPORT_MAX_ROWS = 80;
+  const RC = { shell: '#1F4B3A', shellInk: '#F2F4F1', shellInk2: '#C3D8CC', gold: '#F5CD6B', ink: '#17211C', ink2: '#4A5A52', line: '#E4E9E5', paper: '#FFFFFF', ground: '#F2F4F1', red: '#A32615', green: '#1F4B3A', water: '#7A4E24' };
+  const font = (size, weight = 400) => `${weight} ${size}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+
+  /** Splits text into lines that fit a width. */
+  function wrapText(ctx, text, width) {
+    const lines = [];
+    let line = '';
+    for (const word of String(text).split(/\s+/)) {
+      const next = line ? `${line} ${word}` : word;
+      if (ctx.measureText(next).width > width && line) { lines.push(line); line = word; } else line = next;
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+  /** Cuts text with an ellipsis so it fits a width. */
+  function fitText(ctx, text, width) {
+    if (ctx.measureText(text).width <= width) return text;
+    let t = text;
+    while (t.length > 1 && ctx.measureText(`${t}…`).width > width) t = t.slice(0, -1);
+    return `${t}…`;
+  }
+
+  function reportModel(ledger) {
+    const trip = isTrip(ledger);
+    const expenses = [...budgetExpenses(ledger, ui.month)].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const spentBy = new Map();
+    for (const e of expenses) spentBy.set(e.categoryId, (spentBy.get(e.categoryId) || 0) + usdOf(e));
+    const cats = catsOf(ledger).map((c) => ({ c, spent: spentBy.get(c.id) || 0 })).filter((r) => r.c.budget > 0 || r.spent > 0);
+    const budget = catsOf(ledger).reduce((t, c) => t + c.budget, 0);
+    const spent = sumUSD(expenses);
+    return {
+      ledger, trip, expenses, cats, budget, spent,
+      period: trip ? 'Todo el viaje' : monthLabel(ui.month),
+      list: trip && state.items.length ? listStats() : null,
+    };
+  }
+
+  /** Draws the report; with ctx null it only measures and returns the height. */
+  function drawReport(ctx, m, measure) {
+    const W = REPORT_W;
+    const P = REPORT_PAD;
+    const inner = W - 2 * P;
+    const c = ctx || measure;
+    const draw = Boolean(ctx);
+    let y = 0;
+    const text = (t, x, yy, size, weight, color, align = 'left') => {
+      if (!draw) return;
+      ctx.font = font(size, weight);
+      ctx.fillStyle = color;
+      ctx.textAlign = align;
+      ctx.fillText(t, x, yy);
+    };
+    const rect = (x, yy, w, h, color) => { if (draw) { ctx.fillStyle = color; ctx.fillRect(x, yy, w, h); } };
+
+    // Header band
+    rect(0, 0, W, 300, RC.shell);
+    text('INFORME DE GASTOS', P, 92, 28, 700, RC.gold);
+    text(`${LEDGER_NAMES[m.ledger]} · ${m.period}`, P, 160, 56, 700, RC.shellInk);
+    text(`Generado el ${new Date().toLocaleDateString('es-VE', { day: 'numeric', month: 'long', year: 'numeric' })}`, P, 214, 28, 400, RC.shellInk2);
+    const left = m.budget - m.spent;
+    text(`Saldo disponible en la cuenta: ${fmtUSD(balanceUSD())}`, P, 262, 28, 600, RC.shellInk2);
+    y = 300;
+
+    // Totals
+    rect(0, y, W, 230, RC.paper);
+    const col = inner / 3;
+    const fig = (label, value, i, color) => {
+      text(label, P + col * i, y + 70, 28, 400, RC.ink2);
+      text(value, P + col * i, y + 130, 48, 700, color);
+    };
+    fig('Presupuesto', fmtUSD(m.budget), 0, RC.ink);
+    fig('Gastado', fmtUSD(m.spent), 1, RC.ink);
+    fig(left >= 0 ? 'Queda' : 'Excedido', fmtUSD(Math.abs(left)), 2, left >= 0 ? RC.green : RC.red);
+    text(`${m.expenses.length} gasto${m.expenses.length === 1 ? '' : 's'} registrado${m.expenses.length === 1 ? '' : 's'}`, P, y + 190, 28, 400, RC.ink2);
+    y += 230;
+
+    // Categories
+    y += 40;
+    text('Por categoría', P, y + 40, 36, 700, RC.ink);
+    y += 70;
+    text('Categoría', P, y + 30, 24, 600, RC.ink2);
+    text('Presupuesto', P + inner * 0.62, y + 30, 24, 600, RC.ink2, 'right');
+    text('Gastado', P + inner * 0.81, y + 30, 24, 600, RC.ink2, 'right');
+    text('Queda', P + inner, y + 30, 24, 600, RC.ink2, 'right');
+    y += 50;
+    if (!m.cats.length) { text('Sin presupuestos ni gastos todavía.', P, y + 40, 28, 400, RC.ink2); y += 70; }
+    for (const { c: cat, spent } of m.cats) {
+      rect(P, y, inner, 2, RC.line);
+      if (draw) { ctx.fillStyle = cat.color; ctx.beginPath(); ctx.arc(P + 10, y + 42, 10, 0, Math.PI * 2); ctx.fill(); ctx.font = font(30, 500); }
+      c.font = font(30, 500);
+      text(fitText(c, cat.name, inner * 0.42), P + 32, y + 52, 30, 500, RC.ink);
+      const rest = cat.budget - spent;
+      text(cat.budget > 0 ? fmtUSD(cat.budget) : '—', P + inner * 0.62, y + 52, 30, 400, RC.ink2, 'right');
+      text(fmtUSD(spent), P + inner * 0.81, y + 52, 30, 600, RC.ink, 'right');
+      text(cat.budget > 0 ? (rest >= 0 ? fmtUSD(rest) : `−${fmtUSD(-rest)}`) : '—', P + inner, y + 52, 30, 600, rest < -0.004 ? RC.red : RC.ink, 'right');
+      // Used share of the budget, in the gauge's tannin brown (red when over).
+      if (cat.budget > 0) {
+        rect(P + 32, y + 70, inner - 32, 8, RC.line);
+        rect(P + 32, y + 70, (inner - 32) * Math.min(1, spent / cat.budget), 8, spent > cat.budget + 0.004 ? RC.red : RC.water);
+      }
+      y += 96;
+    }
+
+    // Shopping list (trip only)
+    if (m.list) {
+      const st = m.list;
+      y += 30;
+      c.font = font(28, 400);
+      const proj = wrapText(c, projectionText(st), inner - 48);
+      const boxH = 190 + proj.length * 40;
+      rect(P, y, inner, boxH, RC.ground);
+      text('Lista de compras', P + 24, y + 56, 36, 700, RC.ink);
+      text(`${st.completeCount} de ${st.rows.length} comprados${st.partialCount ? ` · ${st.partialCount} en partes` : ''}`, P + inner - 24, y + 56, 26, 400, RC.ink2, 'right');
+      const diff = st.paid - st.compare;
+      const lcol = (inner - 48) / 3;
+      const lfig = (label, value, i, color) => {
+        text(label, P + 24 + lcol * i, y + 104, 24, 400, RC.ink2);
+        text(value, P + 24 + lcol * i, y + 144, 36, 700, color);
+      };
+      lfig('Presupuesto', fmtUSD(st.budget), 0, RC.ink);
+      lfig('Pagado', fmtUSD(st.paid), 1, RC.ink);
+      lfig('Diferencia', st.startedCount ? fmtDiff(diff) : '—', 2, diff > 0.004 ? RC.red : diff < -0.004 ? RC.green : RC.ink);
+      proj.forEach((line, i) => text(line, P + 24, y + 196 + i * 40, 28, 400, RC.ink));
+      y += boxH;
+    }
+
+    // Expenses
+    y += 50;
+    text(m.trip ? 'Gastos del viaje' : 'Gastos del mes', P, y + 40, 36, 700, RC.ink);
+    y += 70;
+    if (!m.expenses.length) { text('Aún no hay gastos registrados.', P, y + 40, 28, 400, RC.ink2); y += 70; }
+    const shown = m.expenses.slice(-REPORT_MAX_ROWS);
+    if (shown.length < m.expenses.length) {
+      text(`Se muestran los últimos ${shown.length} de ${m.expenses.length} gastos.`, P, y + 30, 24, 400, RC.ink2);
+      y += 50;
+    }
+    for (const e of shown) {
+      const cat = catById(e.categoryId);
+      rect(P, y, inner, 2, RC.line);
+      const [Y, M, D] = e.date.split('-').map(Number);
+      text(new Date(Y, M - 1, D).toLocaleDateString('es-VE', { day: 'numeric', month: 'short' }), P, y + 48, 26, 400, RC.ink2);
+      c.font = font(30, 500);
+      text(fitText(c, e.note || (cat ? cat.name : 'Gasto'), inner * 0.52), P + 150, y + 48, 30, 500, RC.ink);
+      text(fitText(c, [e.note && cat ? cat.name : null, e.provider].filter(Boolean).join(' · '), inner * 0.52), P + 150, y + 84, 24, 400, RC.ink2);
+      text(fmtAmount(e.amount, e.currency), P + inner, y + 48, 30, 600, RC.ink, 'right');
+      if (e.currency === 'VES') text(`≈ ${fmtUSD(usdOf(e))}`, P + inner, y + 84, 24, 400, RC.ink2, 'right');
+      y += 104;
+    }
+
+    // Footer
+    y += 30;
+    rect(0, y, W, 90, RC.ground);
+    text('Waterline · montos en USD; los gastos en Bs se convierten con la tasa de cada día.', P, y + 54, 24, 400, RC.ink2);
+    return y + 90;
+  }
+
+  const report = { blob: null, name: '', title: '' };
+
+  async function openReport(ledger) {
+    const m = reportModel(ledger);
+    const measure = document.createElement('canvas').getContext('2d');
+    const height = Math.ceil(drawReport(null, m, measure));
+    const canvas = document.createElement('canvas');
+    canvas.width = REPORT_W;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = RC.paper;
+    ctx.fillRect(0, 0, REPORT_W, height);
+    drawReport(ctx, m, measure);
+    const slug = fold(LEDGER_NAMES[ledger]).replace(/[^a-z0-9]+/g, '-');
+    report.name = `informe-${slug}-${m.trip ? 'viaje' : ui.month}-${todayISO()}.png`;
+    report.title = `Informe de gastos: ${LEDGER_NAMES[ledger]}, ${m.period}`;
+    report.blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    const img = $('#reportImage');
+    img.src = canvas.toDataURL('image/png');
+    img.alt = `${report.title}. Presupuesto ${fmtUSD(m.budget)}, gastado ${fmtUSD(m.spent)}.`;
+    const can = Boolean(navigator.canShare && navigator.share && navigator.canShare({ files: [new File([report.blob], report.name, { type: 'image/png' })] }));
+    $('#reportShare').hidden = !can;
+    $('#reportDialog').showModal();
+  }
+
+  async function shareReport() {
+    if (!report.blob) return;
+    const file = new File([report.blob], report.name, { type: 'image/png' });
+    try {
+      await navigator.share({ files: [file], title: report.title });
+    } catch (err) {
+      if (err && err.name !== 'AbortError') toast('No se pudo compartir. Usa “Guardar imagen”.');
+    }
+  }
+
+  function saveReport() {
+    if (!report.blob) return;
+    const url = URL.createObjectURL(report.blob);
+    const a = el('a', { href: url, download: report.name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Imagen guardada en Descargas');
   }
 
   /* ---------- Expense sheet ---------- */
@@ -1848,6 +2058,8 @@
     });
     $('#fundsDate').addEventListener('input', () => { $('#fundsDateError').hidden = true; $('#fundsDate').removeAttribute('aria-invalid'); });
     $('#deleteFunds').addEventListener('click', deleteFunds);
+    $('#reportShare').addEventListener('click', shareReport);
+    $('#reportSave').addEventListener('click', saveReport);
     $('#itemQty').addEventListener('input', () => { $('#qtyError').hidden = true; $('#itemQty').removeAttribute('aria-invalid'); updateItemCost(); });
     $('#listSearch').addEventListener('input', () => { renderList(); $('#listBody').scrollTop = 0; });
 

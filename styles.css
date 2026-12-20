@@ -364,3 +364,8 @@ td.is-none { color: #66756D; }
 .item-detail > .btn { margin-top: 14px; }
 #qtyWrap { margin-bottom: 12px; }
 .g-band { display: block; height: 5px; margin: -3px 8px 5px; border-radius: 3px; background: var(--c, #5B6A62); }
+.report-row { display: flex; justify-content: flex-end; padding: 4px 16px 0; }
+.report-row .btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; }
+.report-row svg { width: 18px; height: 18px; }
+.report-img { display: block; width: 100%; height: auto; margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 10px; }
+.report-actions { position: sticky; bottom: 0; padding: 10px 0 14px; background: var(--ground); }

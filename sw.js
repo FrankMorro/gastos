@@ -2,7 +2,7 @@
 
 // Offline cache for the app shell. Expense data never passes through here: it lives in
 // localStorage, and /api/ (the owner's server) is always fetched from the network.
-const CACHE = 'waterline-shell-v9';
+const CACHE = 'waterline-shell-v10';
 const SHELL = ['./', 'index.html', 'styles.css', 'sync.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (event) => {
