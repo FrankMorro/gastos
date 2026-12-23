@@ -66,7 +66,10 @@ svg { width: 20px; height: 20px; flex: none; }
 .figure-sub { font-size: 14px; color: var(--shell-ink-2); margin-top: 2px; }
 .over-note { color: #FFB4A6; font-weight: 700; }
 .balance-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 10px 12px 10px 14px; border-radius: var(--radius); background: rgba(0, 0, 0, .16); }
-.balance { display: grid; grid-template-areas: "label" "value" "note"; justify-content: start; font-size: 14px; color: var(--shell-ink-2); min-width: 0; }
+.balance { display: grid; grid-template-areas: "label" "value" "note"; justify-content: start; font-size: 14px; color: var(--shell-ink-2); min-width: 0;
+  border: 0; background: none; padding: 4px 8px; margin: -4px -8px; border-radius: 10px; text-align: left; font-family: inherit; cursor: pointer; }
+.balance:hover { background: rgba(255, 255, 255, .08); }
+.balance-label { text-decoration: underline; text-decoration-color: rgba(195, 216, 204, .5); text-underline-offset: 3px; }
 .balance-label { grid-area: label; }
 .balance-note { grid-area: note; }
 .balance strong { grid-area: value; font-size: 24px; font-weight: 700; line-height: 1.15; color: var(--shell-ink); }
@@ -401,3 +404,14 @@ td.is-none { color: #66756D; }
 .p-list { display: block; width: 100%; min-height: 44px; padding: 0 14px; border: 0; border-top: 1px solid var(--line-2); background: #F4F7F5; color: var(--shell); font-weight: 600; font-size: 14px; text-align: left; }
 .p-list:hover { background: #EAF0EC; }
 .list-pick { margin: 10px 0 0; padding: 10px 12px; background: #FBF3DF; border-left: 4px solid var(--gold); border-radius: 10px; font-size: 14px; font-weight: 600; }
+
+/* Balance sheet */
+.bal-intro { margin: 12px 0 8px; font-size: 14px; }
+.bal-sum { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 14px; }
+.bal-line { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; font-size: 15px; border-bottom: 1px solid var(--line-2); }
+.bal-line:last-child { border-bottom: 0; }
+.bal-val { font-variant-numeric: tabular-nums; font-weight: 600; }
+.bal-line.is-total { font-weight: 700; font-size: 17px; border-top: 2px solid var(--ink); border-bottom: 0; margin-top: 2px; }
+.bal-line.is-total.is-over .bal-val { color: var(--red-ink); }
+.bal-funds { margin: 0; }
+#balanceDialog .section-head { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }

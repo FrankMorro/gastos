@@ -647,6 +647,7 @@
       const again = panel.querySelector(`.gauge[data-cat="${focusedCat}"]`);
       if (again) again.focus({ preventScroll: true });
     }
+    if ($('#balanceDialog').open) renderBalance(); // a fund edited from the balance sheet shows there at once
   }
 
   function renderHeader() {
@@ -1021,20 +1022,56 @@
     if (!monthFunds.length) {
       fundsWrap.append(el('div', { class: 'empty' }, el('strong', { text: 'No se agregaron fondos este mes.' }), 'Usa “Agregar fondos” arriba para registrar el dinero que entra.'));
     }
-    for (const f of monthFunds) {
-      const secondary = f.currency === 'VES' ? `≈ ${fmtUSD(usdOf(f))}` : f.rate ? `≈ ${fmtBs(f.amount * f.rate)}` : '';
-      fundsWrap.append(el('button', {
-        type: 'button', class: 'entry entry-fund', onclick: () => openFunds(f),
-        'aria-label': `${f.note || 'Fondos'}, más ${fmtAmount(f.amount, f.currency)}, ${dayLabel(f.date)}. Editar`,
-      },
-      el('span', { class: 'fund-mark', 'aria-hidden': 'true' }, icon('plus')),
-      el('span', { class: 'e-main' }, el('span', { class: 'e-title', text: f.note || 'Fondos agregados' }), el('span', { class: 'e-meta', text: dayLabel(f.date) })),
-      el('span', { class: 'e-amt' }, el('span', { class: 'e-primary', text: `+${fmtAmount(f.amount, f.currency)}` }), secondary && el('span', { class: 'e-secondary', text: secondary }))));
-    }
+    for (const f of monthFunds) fundsWrap.append(fundEntry(f));
     frag.append(fundsWrap);
     frag.append(el('div', { class: 'section-head' }, el('h2', { text: 'Todos los gastos del mes' })));
     frag.append(el('div', { id: 'historyList' }, entryList(filterSearch(expensesIn(ui.month)), true)));
     return frag;
+  }
+
+  /** One fund as a row that opens it to edit; history and the balance sheet both use it. */
+  function fundEntry(f, withYear) {
+    const secondary = f.currency === 'VES' ? `≈ ${fmtUSD(usdOf(f))}` : f.rate ? `≈ ${fmtBs(f.amount * f.rate)}` : '';
+    const when = withYear ? `${dayLabel(f.date)} ${f.date.slice(0, 4)}` : dayLabel(f.date);
+    return el('button', {
+      type: 'button', class: 'entry entry-fund', onclick: () => openFunds(f),
+      'aria-label': `${f.note || 'Fondos'}, más ${fmtAmount(f.amount, f.currency)}, ${when}. Editar`,
+    },
+    el('span', { class: 'fund-mark', 'aria-hidden': 'true' }, icon('plus')),
+    el('span', { class: 'e-main' }, el('span', { class: 'e-title', text: f.note || 'Fondos agregados' }), el('span', { class: 'e-meta', text: when })),
+    el('span', { class: 'e-amt' }, el('span', { class: 'e-primary', text: `+${fmtAmount(f.amount, f.currency)}` }), secondary && el('span', { class: 'e-secondary', text: secondary })));
+  }
+
+  /* ---------- Balance sheet ---------- */
+
+  function openBalance() {
+    renderBalance();
+    const d = $('#balanceDialog');
+    if (!d.open) d.showModal();
+  }
+
+  /** How the balance adds up, and every fund ever added. */
+  function renderBalance() {
+    const added = sumUSD(state.funds);
+    const spent = sumUSD(state.expenses);
+    const waiting = sumUSD(state.pending);
+    const balance = added - spent - waiting;
+    const line = (label, value, cls) => el('div', { class: `bal-line ${cls || ''}` }, el('span', { text: label }), el('span', { class: 'bal-val', text: value }));
+    const sum = el('div', { class: 'bal-sum' },
+      line('Fondos agregados', `+${fmtUSD(added)}`),
+      line('Gastos clasificados', `−${fmtUSD(spent)}`),
+      state.pending.length ? line('Por clasificar', `−${fmtUSD(waiting)}`) : null,
+      line('Saldo', balance < -0.004 ? `−${fmtUSD(-balance)}` : fmtUSD(balance), `is-total${balance < -0.004 ? ' is-over' : ''}`));
+    const funds = [...state.funds].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    const list = el('div', { class: 'entries bal-funds' });
+    if (!funds.length) list.append(el('div', { class: 'empty' }, el('strong', { text: 'Todavía no agregaste fondos.' }), 'Registra aquí el dinero con el que cuentas para que el saldo sea real.'));
+    for (const f of funds) list.append(fundEntry(f, true));
+    $('#balanceBody').replaceChildren(
+      el('p', { class: 'hint bal-intro', text: 'Todo en USD; los montos en Bs se convierten con la tasa que tenían ese día.' }),
+      sum,
+      el('div', { class: 'section-head' }, el('h2', { text: `Fondos agregados (${funds.length})` }), el('span', { class: 'section-total', text: fmtUSD(added) })),
+      list,
+      el('button', { type: 'button', class: 'btn btn-secondary btn-block', id: 'balanceAddFunds', onclick: () => openFunds(null) }, icon('plus'), 'Agregar fondos'));
   }
 
   function filterSearch(list) {
@@ -2315,6 +2352,7 @@
     $('#deleteExpense').addEventListener('click', deleteExpense);
     $('#rateForm').addEventListener('submit', saveRate);
     $('#addFunds').addEventListener('click', () => openFunds(null));
+    $('#balance').addEventListener('click', openBalance);
     $('#fundsForm').addEventListener('submit', saveFunds);
     $('#fundsForm').addEventListener('click', (ev) => {
       const cur = ev.target.closest('[data-fcur]');

@@ -45,7 +45,7 @@
     <p class="figure" id="figure">$0.00</p>
     <p class="figure-sub" id="figureSub"></p>
     <div class="balance-row">
-      <p class="balance" id="balance"><span class="balance-label">Saldo</span> <strong id="balanceValue">$0.00</strong> <span class="balance-note" id="balanceNote"></span></p>
+      <button class="balance" id="balance" type="button" aria-label="Saldo. Ver fondos agregados y cómo se calcula"><span class="balance-label">Saldo</span> <strong id="balanceValue">$0.00</strong> <span class="balance-note" id="balanceNote"></span></button>
       <button class="btn-funds" id="addFunds" type="button"><svg aria-hidden="true"><use href="#i-plus"/></svg>Agregar fondos</button>
     </div>
     <button class="pending-chip" id="pendingChip" type="button" hidden></button>
@@ -158,6 +158,14 @@
       <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div class="pending-body" id="pendingBody"></div>
+  </dialog>
+
+  <dialog class="sheet" id="balanceDialog" aria-labelledby="balanceTitle">
+    <div class="sheet-head">
+      <h2 id="balanceTitle">Tu saldo</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="balance-body" id="balanceBody"></div>
   </dialog>
 
   <dialog class="sheet sheet-small" id="fundsDialog" aria-labelledby="fundsTitle">
