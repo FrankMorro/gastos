@@ -27,6 +27,8 @@
     <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></g></symbol>
     <symbol id="i-share" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></g></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13l3-8h12l3 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l1 3h6l1-3h5"/></g></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </svg>
 
@@ -46,6 +48,7 @@
       <p class="balance" id="balance"><span class="balance-label">Saldo</span> <strong id="balanceValue">$0.00</strong> <span class="balance-note" id="balanceNote"></span></p>
       <button class="btn-funds" id="addFunds" type="button"><svg aria-hidden="true"><use href="#i-plus"/></svg>Agregar fondos</button>
     </div>
+    <button class="pending-chip" id="pendingChip" type="button" hidden></button>
     <button class="rate-chip" id="rateChip" type="button"></button>
   </header>
 
@@ -59,7 +62,10 @@
   <main id="panel" class="panel" role="tabpanel" tabindex="-1"></main>
 
   <div class="add-bar">
-    <button class="btn btn-primary btn-add" id="addExpense" type="button"><svg aria-hidden="true"><use href="#i-plus"/></svg>Agregar gasto</button>
+    <div class="add-row">
+      <button class="btn btn-secondary btn-quick" id="quickAdd" type="button"><svg aria-hidden="true"><use href="#i-bolt"/></svg>Anotar rápido</button>
+      <button class="btn btn-primary btn-add" id="addExpense" type="button"><svg aria-hidden="true"><use href="#i-plus"/></svg>Agregar gasto</button>
+    </div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -75,6 +81,7 @@
         <button type="button" class="seg-btn" data-ledger="home">Hogar</button>
         <button type="button" class="seg-btn" data-ledger="vacation">Vacaciones</button>
       </div>
+      <p class="pending-line" id="pendingLine" hidden></p>
       <p class="item-line" id="itemLine" hidden></p>
       <label class="field-label" for="amount">Monto</label>
       <div class="amount-row">
@@ -120,6 +127,37 @@
         <button class="btn btn-danger" id="deleteExpense" type="button"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>Eliminar gasto</span></button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="sheet sheet-small" id="quickDialog" aria-labelledby="quickTitle">
+    <form id="quickForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="quickTitle">Anotar rápido</h2>
+        <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <p class="hint quick-intro">Solo el monto y qué fue. La categoría la eliges después, con calma.</p>
+      <label class="field-label" for="quickAmount">Monto</label>
+      <div class="amount-row">
+        <input class="input input-amount" id="quickAmount" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-describedby="quickHint quickError">
+        <div class="seg seg-cur" role="group" aria-label="Moneda">
+          <button type="button" class="seg-btn" data-qcur="USD">USD</button>
+          <button type="button" class="seg-btn" data-qcur="VES">Bs</button>
+        </div>
+      </div>
+      <p class="hint" id="quickHint"></p>
+      <p class="error" id="quickError" hidden></p>
+      <label class="field-label" for="quickNote">¿Qué fue?</label>
+      <input class="input" id="quickNote" maxlength="120" autocomplete="off" placeholder="súper, café en la ruta, ferretería…">
+      <button class="btn btn-primary btn-block" type="submit">Guardar para clasificar</button>
+    </form>
+  </dialog>
+
+  <dialog class="sheet" id="pendingDialog" aria-labelledby="pendingTitle">
+    <div class="sheet-head">
+      <h2 id="pendingTitle">Por clasificar</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="pending-body" id="pendingBody"></div>
   </dialog>
 
   <dialog class="sheet sheet-small" id="fundsDialog" aria-labelledby="fundsTitle">
@@ -169,6 +207,7 @@
       <h2 id="listTitle">Lista de compras</h2>
       <button class="icon-btn" type="button" data-close aria-label="Cerrar"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
+    <p class="list-pick" id="listPick" hidden></p>
     <div class="search list-search">
       <svg aria-hidden="true"><use href="#i-search"/></svg>
       <input class="input" type="search" id="listSearch" placeholder="Buscar producto, por ejemplo pollo" aria-label="Buscar en la lista de compras" autocomplete="off">

@@ -47,6 +47,7 @@
     const expenses = mergeList(base.expenses, local.expenses, remote.expenses);
     const funds = mergeList(base.funds, local.funds, remote.funds);
     const items = mergeList(base.items, local.items, remote.items);
+    const pending = mergeList(base.pending, local.pending, remote.pending);
     // An expense must keep its category: bring back one that the other device deleted.
     const known = new Set(categories.map((c) => c.id));
     const anywhere = new Map([...byId(base.categories), ...byId(remote.categories), ...byId(local.categories)]);
@@ -70,6 +71,8 @@
     const merged = { version: local.version || 3, rate, lastExportAt: exports.pop() || null, categories, expenses, funds };
     // Copies saved before the shopping list existed have no items: add the field only when one side has it.
     if (base.items || local.items || remote.items) merged.items = items;
+    // The same for expenses waiting to be classified.
+    if (base.pending || local.pending || remote.pending) merged.pending = pending;
     return merged;
   }
 
@@ -77,7 +80,7 @@
 
   /** First sync of a device that has never synced. */
   function firstSync(local, remote) {
-    const hasOwnData = local.expenses.length > 0 || local.funds.length > 0;
+    const hasOwnData = local.expenses.length > 0 || local.funds.length > 0 || (local.pending || []).length > 0;
     if (!hasOwnData) {
       // A new device only has the starting categories: take the server copy instead of doubling them.
       const rate = remote.rate && remote.rate.bsPerUsd ? remote.rate : local.rate;

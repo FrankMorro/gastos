@@ -59,6 +59,7 @@
   const usdFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
   const numFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const rateFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  const timeFmt = new Intl.DateTimeFormat('es-VE', { hour: 'numeric', minute: '2-digit' });
   const fmtUSD = (n) => usdFmt.format(n);
   const fmtBs = (n) => numFmt.format(n) + ' Bs';
   const fmtAmount = (amount, currency) => (currency === 'USD' ? fmtUSD(amount) : fmtBs(amount));
@@ -162,6 +163,7 @@
       expenses: [],
       funds: [],
       items: [],
+      pending: [],
     };
   }
 
@@ -172,7 +174,7 @@
   /** Validates untrusted data (storage or an imported file). Never trusts shape or types. */
   function sanitizeState(raw) {
     if (!raw || typeof raw !== 'object' || ![1, 2, 3].includes(raw.version)) return null;
-    const out = { version: 3, rate: { bsPerUsd: null, updatedAt: null }, lastExportAt: null, categories: [], expenses: [], funds: [], items: [] };
+    const out = { version: 3, rate: { bsPerUsd: null, updatedAt: null }, lastExportAt: null, categories: [], expenses: [], funds: [], items: [], pending: [] };
     let dropped = 0;
     if (raw.rate && typeof raw.rate === 'object') {
       if (isNum(raw.rate.bsPerUsd, 0.0001, 1e9)) out.rate.bsPerUsd = raw.rate.bsPerUsd;
@@ -249,6 +251,22 @@
       fundIds.add(f.id);
       out.funds.push({ id: f.id, amount: round2(f.amount), currency: f.currency, rate, date: f.date, note: cleanText(f.note, 120) });
     }
+    // Expenses jotted without a category are optional too: copies made before quick entry have none.
+    const pendingIds = new Set();
+    for (const q of Array.isArray(raw.pending) ? raw.pending.slice(0, 5000) : []) {
+      const rate = q && isNum(q.rate, 0.0001, 1e9) ? q.rate : null;
+      const ok = q && ID_RE.test(q.id) && !pendingIds.has(q.id) && isNum(q.amount, 0.01, 1e12) &&
+        (q.currency === 'USD' || q.currency === 'VES') && isValidISODate(q.date) && !(q.currency === 'VES' && rate === null);
+      if (!ok) {
+        dropped++;
+        continue;
+      }
+      pendingIds.add(q.id);
+      out.pending.push({
+        id: q.id, amount: round2(q.amount), currency: q.currency, rate, date: q.date,
+        createdAt: isTime(q.createdAt) ? new Date(q.createdAt).toISOString() : null, note: cleanText(q.note, 120),
+      });
+    }
     return { state: out, dropped };
   }
 
@@ -292,8 +310,8 @@
   /** Expenses a ledger's budget counts: the whole trip for a trip ledger, otherwise one month. */
   const budgetExpenses = (ledger, month) => (isTrip(ledger) ? state.expenses.filter((e) => e.ledger === ledger) : expensesIn(month, ledger));
   const sumUSD = (list) => list.reduce((t, e) => t + usdOf(e), 0);
-  /** Account balance across all time and every ledger: funds added minus everything spent. */
-  const balanceUSD = () => sumUSD(state.funds) - sumUSD(state.expenses);
+  /** Account balance across all time and every ledger: funds added minus everything spent, classified or not. */
+  const balanceUSD = () => sumUSD(state.funds) - sumUSD(state.expenses) - sumUSD(state.pending);
 
   /* ---------- Shopping list ---------- */
   // What was paid is never stored on a product: it is the sum of the expenses linked to it, so editing,
@@ -666,6 +684,15 @@
     $('#balance').classList.toggle('is-over', overdrawn);
     $('#balanceNote').textContent = !state.funds.length ? 'Agrega tus fondos iniciales' : overdrawn ? 'En negativo' : 'Disponible';
 
+    const waiting = state.pending.length;
+    const pendingChip = $('#pendingChip');
+    pendingChip.hidden = !waiting;
+    pendingChip.replaceChildren();
+    if (waiting) {
+      pendingChip.append(icon('inbox'), el('b', { text: `${waiting} ${waiting === 1 ? 'gasto' : 'gastos'} por clasificar` }),
+        ` · ${fmtUSD(sumUSD(state.pending))} · Clasificar`);
+    }
+
     const chip = $('#rateChip');
     const r = state.rate;
     chip.replaceChildren();
@@ -797,6 +824,11 @@
   const fold = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
   function renderList() {
+    const pick = $('#listPick');
+    pick.hidden = !classifying;
+    pick.textContent = classifying
+      ? `Elige el producto para «${classifying.note || 'Sin nota'}» · ${fmtAmount(classifying.amount, classifying.currency)}`
+      : '';
     const st = listStats();
     const body = $('#listBody');
     const detail = listView.itemId && st.rows.find((r) => r.i.id === listView.itemId);
@@ -1305,22 +1337,36 @@
 
   /* ---------- Expense sheet ---------- */
 
-  const form = { ledger: 'everyday', currency: 'USD', editing: null, itemId: null, fromList: false };
+  const form = { ledger: 'everyday', currency: 'USD', editing: null, itemId: null, fromList: false, pending: null };
 
   function openExpense(existing, item, fromList) {
+    // A jotted expense being classified: the form starts from what was written down.
+    form.pending = !existing && classifying ? classifying : null;
+    classifying = null;
+    const jot = form.pending;
     form.editing = existing || null;
     form.itemId = existing ? existing.itemId || null : item ? item.id : null;
     form.fromList = Boolean(fromList);
     form.ledger = existing ? existing.ledger : LEDGERS.includes(ui.tab) ? ui.tab : 'everyday';
     let lastCurrency = 'USD';
     try { lastCurrency = localStorage.getItem(`${STORE_KEY}-currency`) === 'VES' ? 'VES' : 'USD'; } catch (err) { /* ignore */ }
-    form.currency = existing ? existing.currency : lastCurrency;
-    $('#expenseTitle').textContent = existing ? 'Editar gasto' : 'Agregar gasto';
-    $('#amount').value = existing ? numFmt.format(existing.amount).replace(/,/g, '') : '';
-    $('#note').value = existing ? existing.note : item ? item.name : '';
+    form.currency = existing ? existing.currency : jot ? jot.currency : lastCurrency;
+    $('#expenseTitle').textContent = existing ? 'Editar gasto' : jot ? 'Clasificar gasto' : 'Agregar gasto';
+    const startAmount = existing ? existing.amount : jot ? jot.amount : null;
+    $('#amount').value = startAmount === null ? '' : numFmt.format(startAmount).replace(/,/g, '');
+    $('#note').value = existing ? existing.note : item ? item.name : jot ? jot.note : '';
     $('#provider').value = existing ? existing.provider : '';
-    $('#date').value = existing ? existing.date : (ui.month === monthOf(todayISO()) ? todayISO() : `${ui.month}-01`);
-    $('#deleteZone').hidden = !existing;
+    $('#date').value = existing ? existing.date : jot ? jot.date : (ui.month === monthOf(todayISO()) ? todayISO() : `${ui.month}-01`);
+    $('#deleteZone').hidden = !existing && !jot;
+    const jotLine = $('#pendingLine');
+    jotLine.hidden = !jot;
+    jotLine.replaceChildren();
+    if (jot) {
+      jotLine.append(el('b', { text: `${jot.note || 'Sin nota'} · ${fmtAmount(jot.amount, jot.currency)}` }),
+        ` · anotado ${dayLabel(jot.date).toLowerCase()}. Si fue de varias categorías, escribe solo la parte de esta: el resto queda por clasificar.`);
+    }
+    // A jotted amount keeps its currency and rate: they are what was paid.
+    document.querySelectorAll('#expenseForm [data-cur]').forEach((b) => { b.disabled = Boolean(jot); });
     $('#moreFields').open = Boolean(existing && (existing.note || existing.provider));
     updateMoreSummary();
     resetDelete();
@@ -1393,7 +1439,8 @@
   function updateAmountHint() {
     const hint = $('#amountHint');
     const amount = parseNumber($('#amount').value);
-    const rate = form.editing && form.editing.currency === form.currency && form.editing.rate ? form.editing.rate : state.rate.bsPerUsd;
+    const rate = form.pending ? form.pending.rate
+      : form.editing && form.editing.currency === form.currency && form.editing.rate ? form.editing.rate : state.rate.bsPerUsd;
     hint.replaceChildren();
     if (form.currency === 'VES' && !rate) {
       hint.append('Los montos en Bs necesitan una tasa de cambio. ',
@@ -1425,11 +1472,20 @@
     const checked = $('#catChips input:checked');
     const date = $('#date').value;
     const keepRate = form.editing && form.editing.currency === form.currency && form.editing.rate;
-    const rate = keepRate ? form.editing.rate : state.rate.bsPerUsd;
+    const jot = form.pending ? state.pending.find((q) => q.id === form.pending.id) : null;
+    const rate = jot ? jot.rate : keepRate ? form.editing.rate : state.rate.bsPerUsd;
     let firstBad = null;
 
+    if (form.pending && !jot) {
+      $('#expenseDialog').close();
+      toast('Ese gasto ya no está por clasificar.');
+      return;
+    }
     if (!(amount >= 0.01 && amount <= 1e12)) {
       showError('#amountError', 'Escribe un monto mayor que cero, por ejemplo 12.50.', amountInput);
+      firstBad = firstBad || amountInput;
+    } else if (jot && amount > jot.amount + 0.004) {
+      showError('#amountError', `La parte no puede ser mayor que lo que falta por clasificar (${fmtAmount(jot.amount, jot.currency)}).`, amountInput);
       firstBad = firstBad || amountInput;
     } else if (form.currency === 'VES' && !rate) {
       showError('#amountError', 'Define la tasa de cambio antes de guardar un monto en Bs.', amountInput);
@@ -1476,15 +1532,28 @@
     } else {
       state.expenses.push(record);
     }
-    try { localStorage.setItem(`${STORE_KEY}-currency`, form.currency); } catch (err) { /* ignore */ }
+    // Classifying moves that part out of the jotted amount; what is left keeps waiting.
+    let rest = 0;
+    if (jot) {
+      rest = round2(jot.amount - record.amount);
+      const at = state.pending.findIndex((q) => q.id === jot.id);
+      if (rest < 0.01) state.pending.splice(at, 1);
+      else state.pending[at] = { ...jot, amount: rest };
+    }
+    if (!jot) { try { localStorage.setItem(`${STORE_KEY}-currency`, form.currency); } catch (err) { /* ignore */ } }
     const saved = persist();
     $('#expenseDialog').close();
     ui.tab = record.ledger;
     ui.month = monthOf(record.date);
     render();
     const cat = catById(record.categoryId);
-    if (form.fromList) { $('#listSearch').value = ''; openList(); } // back to the full list for the next product
-    if (saved) toast(`${form.editing ? 'Actualizado' : 'Guardado'}: ${fmtAmount(record.amount, record.currency)} en ${cat.name}`);
+    if (jot) {
+      if (state.pending.length) openPending(); // back to what still waits
+    } else if (form.fromList) { $('#listSearch').value = ''; openList(); } // back to the full list for the next product
+    if (saved && jot) {
+      toast(`Clasificado: ${fmtAmount(record.amount, record.currency)} en ${cat.name}` +
+        (rest >= 0.01 ? `. Quedan ${fmtAmount(rest, record.currency)} de «${jot.note || 'Sin nota'}» por clasificar.` : ''));
+    } else if (saved) toast(`${form.editing ? 'Actualizado' : 'Guardado'}: ${fmtAmount(record.amount, record.currency)} en ${cat.name}`);
     if (saved && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   }
 
@@ -1493,7 +1562,7 @@
     clearTimeout(deleteTimer);
     const b = $('#deleteExpense');
     b.classList.remove('is-armed');
-    b.querySelector('span').textContent = 'Eliminar gasto';
+    b.querySelector('span').textContent = form.pending ? 'Descartar anotación' : 'Eliminar gasto';
   }
   function deleteExpense() {
     const b = $('#deleteExpense');
@@ -1501,6 +1570,20 @@
       b.classList.add('is-armed');
       b.querySelector('span').textContent = 'Toca de nuevo para eliminar';
       deleteTimer = setTimeout(resetDelete, 4000);
+      return;
+    }
+    if (form.pending) {
+      const at = state.pending.findIndex((q) => q.id === form.pending.id);
+      if (at < 0) return;
+      const [gone] = state.pending.splice(at, 1);
+      persist();
+      $('#expenseDialog').close();
+      render();
+      if (state.pending.length) openPending();
+      toast('Anotación descartada', {
+        label: 'Deshacer',
+        run: () => { state.pending.splice(Math.min(at, state.pending.length), 0, gone); persist(); render(); },
+      });
       return;
     }
     const removed = form.editing;
@@ -1515,6 +1598,99 @@
       label: 'Deshacer',
       run: () => { state.expenses.splice(Math.min(index, state.expenses.length), 0, removed); persist(); render(); },
     });
+  }
+
+  /* ---------- Quick entry and "Por clasificar" ---------- */
+
+  /** The jotted expense the next expense form classifies; set just before opening it or the list. */
+  let classifying = null;
+  const quickForm = { currency: 'USD' };
+
+  function openQuick() {
+    try { quickForm.currency = localStorage.getItem(`${STORE_KEY}-currency`) === 'VES' ? 'VES' : 'USD'; } catch (err) { /* ignore */ }
+    $('#quickAmount').value = '';
+    $('#quickNote').value = '';
+    $('#quickError').hidden = true;
+    $('#quickAmount').removeAttribute('aria-invalid');
+    syncQuickCurrency();
+    $('#quickDialog').showModal();
+    $('#quickAmount').focus();
+  }
+
+  function syncQuickCurrency() {
+    document.querySelectorAll('#quickForm [data-qcur]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.qcur === quickForm.currency)));
+    const hint = $('#quickHint');
+    const amount = parseNumber($('#quickAmount').value);
+    const rate = state.rate.bsPerUsd;
+    hint.replaceChildren();
+    if (quickForm.currency === 'VES' && !rate) {
+      hint.append('Los montos en Bs necesitan una tasa de cambio. ',
+        el('button', { type: 'button', class: 'link-btn', text: 'Definir tasa', onclick: () => openRate() }));
+    } else if (amount > 0 && quickForm.currency === 'VES') {
+      hint.textContent = `≈ ${fmtUSD(amount / rate)} a ${rateFmt.format(rate)} Bs por dólar`;
+    }
+  }
+
+  function saveQuick(event) {
+    event.preventDefault();
+    const input = $('#quickAmount');
+    const amount = parseNumber(input.value);
+    const rate = state.rate.bsPerUsd;
+    const fail = (message) => {
+      $('#quickError').textContent = message;
+      $('#quickError').hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+    };
+    if (!(amount >= 0.01 && amount <= 1e12)) return fail('Escribe un monto mayor que cero, por ejemplo 12.50.');
+    if (quickForm.currency === 'VES' && !rate) return fail('Define la tasa de cambio antes de anotar un monto en Bs.');
+    const record = {
+      id: uid(), amount: round2(amount), currency: quickForm.currency, rate: rate || null,
+      date: todayISO(), createdAt: new Date().toISOString(), note: cleanText($('#quickNote').value, 120),
+    };
+    state.pending.push(record);
+    try { localStorage.setItem(`${STORE_KEY}-currency`, quickForm.currency); } catch (err) { /* ignore */ }
+    const saved = persist();
+    $('#quickDialog').close();
+    render();
+    if (saved) toast(`Anotado: ${fmtAmount(record.amount, record.currency)}${record.note ? ` · ${record.note}` : ''}. Clasifícalo cuando puedas.`);
+    if (saved && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+
+  function openPending() {
+    renderPending();
+    const d = $('#pendingDialog');
+    if (!d.open) d.showModal();
+  }
+
+  function renderPending() {
+    const body = $('#pendingBody');
+    if (!state.pending.length) {
+      body.replaceChildren(el('div', { class: 'empty' }, el('strong', { text: 'Todo clasificado.' }), 'Lo que anotes rápido aparece aquí hasta que le pongas categoría.'));
+      return;
+    }
+    const total = sumUSD(state.pending);
+    const rows = [...state.pending].sort((a, b) => ((a.createdAt || a.date) < (b.createdAt || b.date) ? -1 : 1)).map((q) => {
+      const when = dayLabel(q.date) + (q.createdAt ? ` · ${timeFmt.format(new Date(q.createdAt))}` : '');
+      const open = el('button', { type: 'button', class: 'p-open', onclick: () => { classifying = q; $('#pendingDialog').close(); openExpense(null); } },
+        el('span', { class: 'p-note', text: q.note || 'Sin nota' }),
+        el('span', { class: 'p-amount', text: fmtAmount(q.amount, q.currency) }),
+        el('span', { class: 'p-when', text: when }),
+        q.currency === 'VES' ? el('span', { class: 'p-usd', text: `≈ ${fmtUSD(usdOf(q))}` }) : null);
+      const fromList = state.items.length
+        ? el('button', { type: 'button', class: 'p-list', text: 'Es de la lista de compras', onclick: () => {
+          classifying = q;
+          listView.itemId = null;
+          $('#listSearch').value = '';
+          $('#pendingDialog').close();
+          openList();
+        } })
+        : null;
+      return el('li', { class: 'pending-row', 'data-pending': q.id }, open, fromList);
+    });
+    body.replaceChildren(
+      el('p', { class: 'hint pending-intro', text: `${state.pending.length} por clasificar · ${fmtUSD(total)}. Ya se descontaron de tu saldo; toca uno para elegir su categoría.` }),
+      el('ul', { class: 'pending-list' }, ...rows));
   }
 
   /* ---------- Funds sheet ---------- */
@@ -1928,7 +2104,9 @@
     });
     const fundRows = state.funds.map((f) => [f.date, 'Fondos', '', '', f.note, '', f.amount.toFixed(2),
       f.currency === 'VES' ? 'Bs' : 'USD', f.rate ? String(f.rate) : '', usdOf(f).toFixed(2)]);
-    const rows = [...expenseRows, ...fundRows].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    const pendingRows = state.pending.map((q) => [q.date, 'Por clasificar', '', '', q.note, '', q.amount.toFixed(2),
+      q.currency === 'VES' ? 'Bs' : 'USD', q.rate ? String(q.rate) : '', usdOf(q).toFixed(2)]);
+    const rows = [...expenseRows, ...fundRows, ...pendingRows].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const csv = '﻿' + [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
     download(`waterline-gastos-${todayISO()}.csv`, csv, 'text/csv;charset=utf-8');
     toast('CSV descargado');
@@ -2085,6 +2263,16 @@
     $('#openSettings').addEventListener('click', openSettings);
     $('#rateChip').addEventListener('click', openRate);
     $('#addExpense').addEventListener('click', () => openExpense(null));
+    $('#quickAdd').addEventListener('click', openQuick);
+    $('#quickForm').addEventListener('submit', saveQuick);
+    $('#quickForm').addEventListener('click', (ev) => {
+      const cur = ev.target.closest('[data-qcur]');
+      if (cur) { quickForm.currency = cur.dataset.qcur; syncQuickCurrency(); }
+    });
+    $('#quickAmount').addEventListener('input', () => { $('#quickError').hidden = true; $('#quickAmount').removeAttribute('aria-invalid'); syncQuickCurrency(); });
+    $('#pendingChip').addEventListener('click', openPending);
+    // Closing the list without picking a product leaves the jotted expense waiting.
+    $('#listDialog').addEventListener('close', () => { classifying = null; $('#listPick').hidden = true; });
 
     const tabs = [...document.querySelectorAll('.tab')];
     tabs.forEach((t, i) => {
