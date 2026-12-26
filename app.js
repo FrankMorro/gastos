@@ -1695,6 +1695,7 @@
   }
 
   function openPending() {
+    $('#pendingSearch').value = '';
     renderPending();
     const d = $('#pendingDialog');
     if (!d.open) d.showModal();
@@ -1702,12 +1703,33 @@
 
   function renderPending() {
     const body = $('#pendingBody');
+    $('#pendingSearch').closest('.search').hidden = !state.pending.length;
     if (!state.pending.length) {
       body.replaceChildren(el('div', { class: 'empty' }, el('strong', { text: 'Todo clasificado.' }), 'Lo que anotes rápido aparece aquí hasta que le pongas categoría.'));
       return;
     }
     const total = sumUSD(state.pending);
-    const rows = [...state.pending].sort((a, b) => ((a.createdAt || a.date) < (b.createdAt || b.date) ? -1 : 1)).map((q) => {
+    // Newest transaction first; on the same day, the one entered last.
+    let list = [...state.pending].sort((a, b) => (b.date === a.date
+      ? String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      : b.date.localeCompare(a.date)));
+    // Approximate amount search: within 10% (at least 1) of the amount in its own currency or its USD value.
+    const raw = $('#pendingSearch').value.trim();
+    const wanted = raw ? parseNumber(raw) : NaN;
+    let intro = `${state.pending.length} por clasificar · ${fmtUSD(total)}. Ya se descontaron de tu saldo; toca uno para elegir su categoría.`;
+    if (raw && !(wanted > 0)) {
+      intro = 'Escribe solo el monto, por ejemplo 2600.';
+    } else if (wanted > 0) {
+      const tolerance = Math.max(wanted * 0.1, 1);
+      const gap = (q) => Math.min(Math.abs(q.amount - wanted), q.currency === 'VES' ? Math.abs(usdOf(q) - wanted) : Infinity);
+      list = list.filter((q) => gap(q) <= tolerance).sort((a, b) => gap(a) - gap(b));
+      if (!list.length) {
+        body.replaceChildren(el('div', { class: 'empty' }, el('strong', { text: `Ningún gasto cerca de ${numFmt.format(wanted)}.` }), 'Prueba con otro monto, en bolívares o en dólares.'));
+        return;
+      }
+      intro = `${list.length} cerca de ${numFmt.format(wanted)} · de ${state.pending.length} por clasificar. El más parecido va primero.`;
+    }
+    const rows = list.map((q) => {
       const when = dayLabel(q.date) + (q.createdAt ? ` · ${timeFmt.format(new Date(q.createdAt))}` : '');
       const open = el('button', { type: 'button', class: 'p-open', onclick: () => { classifying = q; $('#pendingDialog').close(); openExpense(null); } },
         el('span', { class: 'p-note', text: q.note || 'Sin nota' }),
@@ -1726,7 +1748,7 @@
       return el('li', { class: 'pending-row', 'data-pending': q.id }, open, fromList);
     });
     body.replaceChildren(
-      el('p', { class: 'hint pending-intro', text: `${state.pending.length} por clasificar · ${fmtUSD(total)}. Ya se descontaron de tu saldo; toca uno para elegir su categoría.` }),
+      el('p', { class: 'hint pending-intro', text: intro }),
       el('ul', { class: 'pending-list' }, ...rows));
   }
 
@@ -2308,6 +2330,7 @@
     });
     $('#quickAmount').addEventListener('input', () => { $('#quickError').hidden = true; $('#quickAmount').removeAttribute('aria-invalid'); syncQuickCurrency(); });
     $('#pendingChip').addEventListener('click', openPending);
+    $('#pendingSearch').addEventListener('input', () => { renderPending(); $('#pendingBody').scrollTop = 0; });
     // Closing the list without picking a product leaves the jotted expense waiting.
     $('#listDialog').addEventListener('close', () => { classifying = null; $('#listPick').hidden = true; });
 
